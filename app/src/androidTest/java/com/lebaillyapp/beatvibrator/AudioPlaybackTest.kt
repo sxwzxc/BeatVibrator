@@ -37,9 +37,14 @@ class AudioPlaybackTest {
             val pausedPosition = service.currentPositionMs.value
             assertTrue(pausedPosition in 250L..7_000L)
 
+            assertTrue(service.seekable.value)
+            instrumentation.runOnMainSync { service.seekTo(4_000L) }
+            await { service.currentPositionMs.first { it in 3_980L..4_020L } }
+            awaitState(service, PlayerState.Paused)
+
             instrumentation.runOnMainSync { service.resume() }
             awaitState(service, PlayerState.Playing)
-            await { service.currentPositionMs.first { it > pausedPosition + 150 } }
+            await { service.currentPositionMs.first { it > 4_150L } }
 
             instrumentation.runOnMainSync { service.seekTo(7_900L) }
             awaitState(service, PlayerState.Stopped)

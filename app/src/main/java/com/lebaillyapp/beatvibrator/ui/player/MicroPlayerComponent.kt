@@ -1,7 +1,6 @@
 package com.lebaillyapp.beatvibrator.ui.player
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,12 +19,15 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lebaillyapp.beatvibrator.R
 import com.lebaillyapp.beatvibrator.ui.theme.MainFont
+import kotlin.math.roundToLong
 
 /**
  * # MicroPlayerComponent
@@ -44,7 +46,8 @@ import com.lebaillyapp.beatvibrator.ui.theme.MainFont
  * @param status Message de chargement ou d'erreur, si présent.
  * @param playEnabled Indique si le bouton de lecture est disponible.
  * @param isPlaying Indique si la lecture est en cours (état externe).
- * @param currentProgress Fraction de progression (0.0f..1.0f) de la lecture.
+ * @param seekEnabled Whether the track can be scrubbed.
+ * @param onSeek Requested playback position in milliseconds.
  * @param elapsedTimeMillis Temps écoulé en millisecondes depuis le début de la piste.
  * @param totalDurationMillis Durée totale de la piste en millisecondes.
  * @param onTogglePlayPause Callback déclenché lors de l'appui sur play / pause.
@@ -57,14 +60,18 @@ fun MicroPlayerComponent(
     status: String?,
     playEnabled: Boolean,
     isPlaying: Boolean, // L'état de lecture/pause est passé en paramètre
-    currentProgress: Float, // La progression (0.0f à 1.0f) est passée en paramètre
+    seekEnabled: Boolean,
+    onSeek: (Long) -> Unit,
     elapsedTimeMillis: Long, // Le temps écoulé est passé en paramètre
     totalDurationMillis: Long, // La durée totale est passée en paramètre
     onTogglePlayPause: () -> Unit, // Le callback pour l'action play/pause
     elevation: Dp = 8.dp
 ) {
 
-    //Composition
+    var scrubPosition by remember(songTitle, totalDurationMillis, seekEnabled) { mutableStateOf<Long?>(null) }
+    val shownPosition = scrubPosition ?: elapsedTimeMillis
+    val progress = if (totalDurationMillis > 0L) (shownPosition.toDouble() / totalDurationMillis).toFloat().coerceIn(0f, 1f) else 0f
+    val seekLabel = stringResource(R.string.audio_seek)
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -116,7 +123,7 @@ fun MicroPlayerComponent(
                     Text(
                         text = status ?: stringResource(
                             R.string.audio_time_range,
-                            formatPlaybackTime(elapsedTimeMillis),
+                            formatPlaybackTime(shownPosition),
                             if (totalDurationMillis > 0L) formatPlaybackTime(totalDurationMillis) else "--:--",
                         ),
                         color = Color(0xFFD7D6DB),
@@ -124,14 +131,16 @@ fun MicroPlayerComponent(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    // Utilise currentProgress directement
-                    CustomProgressBar(
-                        progress = currentProgress,
-                        modifier = Modifier.progressSemantics(currentProgress),
-                        height = 2.dp,
-                        trackColor = Color(0x7E474656),
-                        progressColor = Color(0xFFC6FF00),
-                        cornerRadius = 1.5.dp
+                    Slider(
+                        value = progress,
+                        onValueChange = { scrubPosition = (it.toDouble() * totalDurationMillis).roundToLong() },
+                        onValueChangeFinished = {
+                            scrubPosition?.let(onSeek)
+                            scrubPosition = null
+                        },
+                        enabled = seekEnabled,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = seekLabel },
+                        colors = SliderDefaults.colors(thumbColor = Color(0xFFC6FF00), activeTrackColor = Color(0xFFC6FF00)),
                     )
                 }
             }

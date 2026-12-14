@@ -16,7 +16,8 @@ import kotlin.math.sqrt
  * @property cutoffFreqHz Fréquence de coupure (Hz) en dessous de laquelle les fréquences sont conservées.
  */
 class ButterworthFilter(
-    private val cutoffFreqHz: Float
+    private val cutoffFreqHz: Float,
+    private val highPass: Boolean = false,
 ) {
     private var a0 = 0f
     private var a1 = 0f
@@ -72,8 +73,8 @@ class ButterworthFilter(
 
         val a0Inv = 1.0 / (1.0 + alpha)
 
-        a0 = ((1.0 - cosOmega) / 2.0 * a0Inv).toFloat()
-        a1 = ((1.0 - cosOmega) * a0Inv).toFloat()
+        a0 = (((if (highPass) 1.0 + cosOmega else 1.0 - cosOmega) / 2.0) * a0Inv).toFloat()
+        a1 = if (highPass) -2 * a0 else 2 * a0
         a2 = a0
         b1 = (-2.0 * cosOmega * a0Inv).toFloat()
         b2 = ((1.0 - alpha) * a0Inv).toFloat()

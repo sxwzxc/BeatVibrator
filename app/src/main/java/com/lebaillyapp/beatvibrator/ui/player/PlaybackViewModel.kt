@@ -1,18 +1,24 @@
 package com.lebaillyapp.beatvibrator.ui.player
 
+import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import com.lebaillyapp.beatvibrator.R
 import com.lebaillyapp.beatvibrator.data.service.AudioPlaybackService
 import com.lebaillyapp.beatvibrator.data.service.PlayerState
+import com.lebaillyapp.beatvibrator.data.service.PlaybackSessionService
 import com.lebaillyapp.beatvibrator.data.service.TrackHapticsAnalyzer
 import com.lebaillyapp.beatvibrator.data.service.TrackVibrator
 import com.lebaillyapp.beatvibrator.domain.VibrationPulse
 import com.lebaillyapp.beatvibrator.domain.VibrationProfile
+import com.lebaillyapp.beatvibrator.domain.FrequencyBand
+import com.lebaillyapp.beatvibrator.domain.HapticAnalysisProfile
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -23,9 +29,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
@@ -37,21 +45,30 @@ class PlaybackViewModel @Inject constructor(
     private val analyzer: TrackHapticsAnalyzer,
     private val vibrator: TrackVibrator,
 ) : ViewModel() {
+    private val session = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackSessionService::class.java)))
+        .buildAsync()
     private val preparingHaptics = MutableStateFlow(false)
-    val playerState = combine(playback.playerState, preparingHaptics) { state, preparing ->
-        if (preparing) PlayerState.Preparing else state
+    private val startError = MutableStateFlow<PlayerState.Error?>(null)
+    val playerState = combine(playback.playerState, preparingHaptics, startError) { state, preparing, error ->
+        error ?: if (preparing) PlayerState.Preparing else state
     }.stateIn(viewModelScope, SharingStarted.Eagerly, PlayerState.Idle)
     val positionMs = playback.currentPositionMs
     val durationMs = playback.durationMs
+    val seekable = playback.seekable
 
-    private val _trackName = MutableStateFlow<String?>(null)
+    private val _trackName = MutableStateFlow(playback.track.value?.title)
     val trackName = _trackName.asStateFlow()
     private var nameLookup: Job? = null
     private var preparation: Job? = null
-    private var autoPlay = false
+    private var selectedUri = playback.track.value?.uri
+    private var startWhenReady = false
     private val timeline = MutableStateFlow<List<VibrationPulse>>(emptyList())
     private val inForeground = MutableStateFlow(false)
     private val vibrationPreferences = context.getSharedPreferences("vibration", Context.MODE_PRIVATE)
+    private val _analysis = MutableStateFlow(with(vibrationPreferences) {
+        HapticAnalysisProfile.restore(getString("analysis_mode", null), getInt("analysis_low", 80), getInt("analysis_high", 1000))
+    })
+    internal val analysis = _analysis.asStateFlow()
     private val _vibration = MutableStateFlow(VibrationProfile.restore(vibrationPreferences.getString("profile", null)))
     internal val vibration = _vibration.asStateFlow()
     internal val hasMotor = vibrator.available
@@ -70,6 +87,7 @@ class PlaybackViewModel @Inject constructor(
     }
 
     init {
+        selectedUri?.let(::analyzeTrack)
         viewModelScope.launch {
             combine(timeline, _vibration, playback.transportPlaying, inForeground, playback.positionDiscontinuity) {
                 pulses, profile, playing, foreground, _ ->
@@ -90,19 +108,54 @@ class PlaybackViewModel @Inject constructor(
         nameLookup?.cancel()
         timeline.value = emptyList()
         vibrator.cancel()
-        autoPlay = true
-        preparingHaptics.value = vibrator.available
-        playback.release()
+        playback.pause()
+        startError.value = null
+        selectedUri = uri
+        startWhenReady = true
         _trackName.value = context.getString(R.string.selected_audio)
-        preparation = viewModelScope.launch {
-            timeline.value = if (vibrator.available) prepareHaptics(uri) else emptyList()
-            playback.play(uri, autoPlay)
-            preparingHaptics.value = false
-        }
+        analyzeTrack(uri)
         nameLookup = viewModelScope.launch {
             val name = withContext(Dispatchers.IO) { readDisplayName(uri) }
             if (!name.isNullOrBlank()) _trackName.value = name
         }
+    }
+
+    internal fun changeAnalysis(profile: HapticAnalysisProfile) {
+        val previous = _analysis.value
+        if (previous == profile) return
+        _analysis.value = profile
+        vibrationPreferences.edit().putString("analysis_mode", profile.mode.name)
+            .putInt("analysis_low", profile.custom.lowHz).putInt("analysis_high", profile.custom.highHz).apply()
+        if (previous.band != profile.band) selectedUri?.let(::analyzeTrack)
+    }
+
+    private fun analyzeTrack(uri: Uri) {
+        preparation?.cancel()
+        timeline.value = emptyList()
+        preparingHaptics.value = startWhenReady
+        val band = _analysis.value.band
+        preparation = viewModelScope.launch {
+            val pulses = if (vibrator.available) prepareHaptics(uri, band) else emptyList()
+            if (startWhenReady) {
+                try {
+                    checkNotNull(withTimeoutOrNull(10_000L) { awaitSession() }) { "Playback session unavailable" }
+                    inForeground.first { it }
+                    val title = _trackName.value ?: context.getString(R.string.selected_audio)
+                    playback.play(uri, title = title)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    startError.value = PlayerState.Error(error)
+                }
+                startWhenReady = false
+            }
+            if (startError.value == null) timeline.value = pulses
+            preparingHaptics.value = false
+        }
+    }
+
+    private suspend fun awaitSession(): MediaController = suspendCancellableCoroutine { continuation ->
+        session.addListener({ continuation.resumeWith(runCatching { session.get() }) }, context.mainExecutor)
     }
 
     fun togglePlayPause() {
@@ -115,18 +168,23 @@ class PlaybackViewModel @Inject constructor(
     }
 
     fun pause() {
-        autoPlay = false
         playback.pause()
         vibrator.cancel()
     }
 
-    override fun onCleared() {
+    fun seekTo(positionMs: Long) {
+        if (!seekable.value || preparingHaptics.value) return
         vibrator.cancel()
-        playback.release()
+        playback.seekTo(positionMs)
     }
 
-    private suspend fun prepareHaptics(uri: Uri): List<VibrationPulse> = try {
-        withTimeoutOrNull(20_000L) { analyzer.analyze(uri) }.orEmpty()
+    override fun onCleared() {
+        vibrator.cancel()
+        MediaController.releaseFuture(session)
+    }
+
+    private suspend fun prepareHaptics(uri: Uri, band: FrequencyBand): List<VibrationPulse> = try {
+        withTimeoutOrNull(20_000L) { analyzer.analyze(uri, band) }.orEmpty()
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {

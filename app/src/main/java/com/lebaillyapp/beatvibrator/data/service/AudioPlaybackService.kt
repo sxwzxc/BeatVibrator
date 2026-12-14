@@ -7,6 +7,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
@@ -18,6 +19,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import javax.inject.Inject
+import javax.inject.Singleton
 
 /**
  * Représente l'état simplifié du player audio.
@@ -68,6 +70,7 @@ sealed interface PlayerState {
  *
  * @property context Contexte application injecté via Hilt, utilisé pour instancier ExoPlayer.
  */
+@Singleton
 class AudioPlaybackService @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
@@ -96,6 +99,14 @@ class AudioPlaybackService @Inject constructor(
     private val _transportPlaying = MutableStateFlow(false)
     val transportPlaying = _transportPlaying.asStateFlow()
 
+    private val _seekable = MutableStateFlow(false)
+    val seekable = _seekable.asStateFlow()
+
+    internal data class Track(val uri: Uri, val title: String)
+
+    private val _track = MutableStateFlow<Track?>(null)
+    internal val track = _track.asStateFlow()
+
     @MainThread
     fun positionWhilePlaying(): Long? = player?.takeIf { it.isPlaying }?.currentPosition
 
@@ -116,8 +127,7 @@ class AudioPlaybackService @Inject constructor(
      */
     @OptIn(UnstableApi::class)
     @MainThread
-    fun play(uri: Uri, autoPlay: Boolean = true) {
-        val currentPlayer = player ?: ExoPlayer.Builder(context).build().apply {
+    internal fun sessionPlayer(): ExoPlayer = player ?: ExoPlayer.Builder(context).build().apply {
             setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -130,11 +140,18 @@ class AudioPlaybackService @Inject constructor(
             player = this
         }
 
+    @OptIn(UnstableApi::class)
+    @MainThread
+    fun play(uri: Uri, autoPlay: Boolean = true, title: String = "") {
+        val currentPlayer = sessionPlayer()
+        _track.value = Track(uri, title)
+        _seekable.value = false
+
         _currentPositionMs.value = 0L
         _durationMs.value = 0L
         _playerState.value = PlayerState.Preparing
 
-        val mediaSource = buildMediaSource(uri)
+        val mediaSource = buildMediaSource(uri, title)
 
         currentPlayer.apply {
             playWhenReady = autoPlay
@@ -194,7 +211,8 @@ class AudioPlaybackService @Inject constructor(
      */
     @MainThread
     fun seekTo(positionMs: Long) {
-        player?.seekTo(positionMs)
+        player?.takeIf { it.isCurrentMediaItemSeekable && it.duration > 0L }
+            ?.let { it.seekTo(positionMs.coerceIn(0L, it.duration)) }
     }
 
     /**
@@ -215,6 +233,8 @@ class AudioPlaybackService @Inject constructor(
         }
         player = null
         _transportPlaying.value = false
+        _seekable.value = false
+        _track.value = null
         _playerState.value = PlayerState.Idle
         _currentPositionMs.value = 0L
         _durationMs.value = 0L
@@ -230,9 +250,11 @@ class AudioPlaybackService @Inject constructor(
      * @return MediaSource prêt à être utilisé par ExoPlayer.
      */
     @OptIn(UnstableApi::class)
-    private fun buildMediaSource(uri: Uri): MediaSource {
+    private fun buildMediaSource(uri: Uri, title: String): MediaSource {
         val dataSourceFactory = DefaultDataSource.Factory(context)
-        return ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(MediaItem.fromUri(uri))
+        val item = MediaItem.Builder().setUri(uri)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build()
+        return ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(item)
     }
 
     /**
@@ -242,6 +264,10 @@ class AudioPlaybackService @Inject constructor(
      * des événements reçus du player.
      */
     private val playerListener = object : Player.Listener {
+
+        override fun onEvents(player: Player, events: Player.Events) {
+            _seekable.value = player.isCurrentMediaItemSeekable && player.duration > 0L
+        }
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             _currentPositionMs.value = newPosition.positionMs

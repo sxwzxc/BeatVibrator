@@ -34,7 +34,8 @@
 
   1. Tap **Choose audio file** and choose a local MP3. The app analyzes its bass attacks before starting playback and vibrating automatically.
   2. Use the player at the bottom to pause, resume, or replay. It shows the file name and actual elapsed time and duration.
-  3. Pick another file to replace the current track. Playback pauses when the app goes into the background.
+  3. Tap or drag the progress slider to seek. Pick another file to replace the current track.
+  4. Music keeps playing in the background; use the Android media controls to pause or resume.
 
   Vibration stops on pause or when leaving the app. A track with no detected hits, a device without a vibrator, or an analysis that fails or times out still plays without vibration. The cover animation is independent of the motor.
 
@@ -46,6 +47,12 @@
   on the device. Use **Test vibration** to check the motor independently of the
   selected track. Devices with a fixed-strength motor still support timing and
   pulse length adjustments.
+
+  **Analysis mode** includes Bass beats, Voice range (250-3500 Hz), Broad spectrum,
+  and Custom range (40-8000 Hz). Voice range can include instruments in the same
+  band; it does not isolate a vocal track. Frequencies select which parts of the
+  recording trigger pulses, not the vibration motor's frequency. Switching the
+  band reanalyzes the selected track without restarting music.
 
   ---
 

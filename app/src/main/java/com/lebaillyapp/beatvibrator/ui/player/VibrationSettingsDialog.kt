@@ -3,26 +3,37 @@ package com.lebaillyapp.beatvibrator.ui.player
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.lebaillyapp.beatvibrator.R
 import com.lebaillyapp.beatvibrator.domain.VibrationProfile
+import com.lebaillyapp.beatvibrator.domain.FrequencyBand
+import com.lebaillyapp.beatvibrator.domain.HapticAnalysisMode
+import com.lebaillyapp.beatvibrator.domain.HapticAnalysisProfile
 import kotlin.math.roundToInt
 
 @Composable
 internal fun VibrationSettingsDialog(
     profile: VibrationProfile,
+    analysis: HapticAnalysisProfile,
     supported: Boolean,
     adjustableStrength: Boolean,
     analyzedBeats: Int?,
     onChange: (VibrationProfile) -> Unit,
+    onAnalysisChange: (HapticAnalysisProfile) -> Unit,
     onPreview: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -46,6 +57,8 @@ internal fun VibrationSettingsDialog(
                 }
                 if (status != null) Text(status, style = MaterialTheme.typography.bodySmall)
 
+                AnalysisSettings(analysis, enabled, onAnalysisChange)
+
                 VibrationSlider(stringResource(R.string.vibration_strength), profile.strengthPercent,
                     VibrationProfile.strengthRange, enabled && adjustableStrength) { onChange(profile.copy(strengthPercent = it)) }
                 if (supported && !adjustableStrength) Text(stringResource(R.string.vibration_fixed_strength), style = MaterialTheme.typography.bodySmall)
@@ -65,10 +78,73 @@ internal fun VibrationSettingsDialog(
                 OutlinedButton(onClick = onPreview, enabled = supported) { Text(stringResource(R.string.vibration_preview)) }
             }
         },
-        dismissButton = { TextButton({ onChange(VibrationProfile()) }, enabled = supported) { Text(stringResource(R.string.vibration_reset)) } },
+        dismissButton = {
+            TextButton(onClick = {
+                onChange(VibrationProfile())
+                onAnalysisChange(HapticAnalysisProfile())
+            }, enabled = supported) { Text(stringResource(R.string.vibration_reset)) }
+        },
         confirmButton = { TextButton(onClose) { Text(stringResource(R.string.vibration_done)) } },
     )
 }
+
+@Composable
+private fun AnalysisSettings(
+    profile: HapticAnalysisProfile,
+    enabled: Boolean,
+    onChange: (HapticAnalysisProfile) -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Text(stringResource(R.string.vibration_analysis_mode), style = MaterialTheme.typography.labelLarge)
+    Box {
+        OutlinedButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text(stringResource(profile.mode.label))
+        }
+        DropdownMenu(expanded && enabled, onDismissRequest = { expanded = false }) {
+            HapticAnalysisMode.entries.forEach { mode ->
+                DropdownMenuItem(text = { Text(stringResource(mode.label)) }, onClick = {
+                    expanded = false
+                    onChange(profile.copy(mode = mode))
+                })
+            }
+        }
+    }
+    if (profile.mode == HapticAnalysisMode.CUSTOM) {
+        CustomBandFields(profile.custom, enabled) { onChange(profile.copy(custom = it)) }
+    } else {
+        Text(stringResource(R.string.vibration_band_value, profile.band.lowHz, profile.band.highHz),
+            style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun CustomBandFields(band: FrequencyBand, enabled: Boolean, onApply: (FrequencyBand) -> Unit) {
+    var low by rememberSaveable(band.lowHz) { mutableStateOf(band.lowHz.toString()) }
+    var high by rememberSaveable(band.highHz) { mutableStateOf(band.highHz.toString()) }
+    val draft = FrequencyBand(low.toIntOrNull() ?: 0, high.toIntOrNull() ?: 0)
+    val valid = draft.lowHz in HapticAnalysisProfile.MIN_HZ..(HapticAnalysisProfile.MAX_HZ - HapticAnalysisProfile.MIN_WIDTH_HZ) &&
+        draft.highHz in (draft.lowHz + HapticAnalysisProfile.MIN_WIDTH_HZ)..HapticAnalysisProfile.MAX_HZ
+    fun clean(value: String) = value.filter { it in '0'..'9' }.take(4)
+    val keyboard = KeyboardOptions(keyboardType = KeyboardType.Number)
+    OutlinedTextField(low, { low = clean(it) }, label = { Text(stringResource(R.string.vibration_band_low)) },
+        modifier = Modifier.fillMaxWidth(), enabled = enabled, isError = !valid, singleLine = true, keyboardOptions = keyboard)
+    OutlinedTextField(high, { high = clean(it) }, label = { Text(stringResource(R.string.vibration_band_high)) },
+        modifier = Modifier.fillMaxWidth(), enabled = enabled, isError = !valid, singleLine = true, keyboardOptions = keyboard)
+    if (!valid) {
+        Text(stringResource(R.string.vibration_band_error), color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall)
+    }
+    OutlinedButton(onClick = { onApply(draft) }, enabled = enabled && valid && draft != band,
+        modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.vibration_band_apply)) }
+}
+
+private val HapticAnalysisMode.label: Int
+    get() = when (this) {
+        HapticAnalysisMode.BASS -> R.string.vibration_mode_bass
+        HapticAnalysisMode.VOICE -> R.string.vibration_mode_voice
+        HapticAnalysisMode.BROAD -> R.string.vibration_mode_broad
+        HapticAnalysisMode.CUSTOM -> R.string.vibration_mode_custom
+    }
 
 @Composable
 private fun VibrationSlider(

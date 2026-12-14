@@ -32,6 +32,8 @@ internal fun PlaybackPanel(
     state: PlayerState,
     position: Long,
     duration: Long,
+    seekable: Boolean,
+    onSeek: (Long) -> Unit,
     onChooseAudio: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onOpenVibrationSettings: () -> Unit,
@@ -42,7 +44,6 @@ internal fun PlaybackPanel(
         is PlayerState.Error -> stringResource(R.string.audio_playback_error)
         else -> null
     }
-    val progress = if (duration > 0L) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
 
     Column(
         modifier = modifier.widthIn(max = 480.dp).navigationBarsPadding().padding(12.dp),
@@ -68,7 +69,8 @@ internal fun PlaybackPanel(
             status = status,
             isPlaying = state == PlayerState.Playing,
             playEnabled = selected && state != PlayerState.Preparing,
-            currentProgress = progress,
+            seekEnabled = seekable && state != PlayerState.Preparing && state !is PlayerState.Error,
+            onSeek = onSeek,
             elapsedTimeMillis = position,
             totalDurationMillis = duration,
             onTogglePlayPause = onTogglePlayPause,

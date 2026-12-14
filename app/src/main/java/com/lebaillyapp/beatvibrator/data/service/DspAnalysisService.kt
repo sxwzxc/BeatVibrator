@@ -83,7 +83,7 @@ class DspAnalysisService @Inject constructor(
      * @return Résultat d'analyse contenant RMS, onsets, et spectrogramme
      * @throws Exception si l'analyse échoue
      */
-    suspend fun analyseAudio(decodingResult: DecodingResult, estimateTempo: Boolean = true): AnalysisResult =
+    suspend fun analyseAudio(decodingResult: DecodingResult, estimateTempo: Boolean = true, highPassHz: Int = 0): AnalysisResult =
         withContext(Dispatchers.Default) {
             _analysisState.value = AnalysisState.Processing("Initialisation", 0f)
 
@@ -104,7 +104,9 @@ class DspAnalysisService @Inject constructor(
 
                 // Réinitialiser le filtre pour éviter les artefacts entre analyses
                 butterworthFilter.reset()
-                val filteredSamples = butterworthFilter.apply(samples, sampleRate)
+                val input = if (highPassHz > 0) ButterworthFilter(highPassHz.toFloat(), highPass = true)
+                    .apply(samples, sampleRate) else samples
+                val filteredSamples = butterworthFilter.apply(input, sampleRate)
 
                 // === 2. CALCUL RMS (sur signal filtré) ===
                 _analysisState.value = AnalysisState.Processing("Calcul RMS", 0.4f)

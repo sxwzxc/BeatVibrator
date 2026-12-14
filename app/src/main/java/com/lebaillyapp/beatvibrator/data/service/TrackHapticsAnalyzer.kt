@@ -1,6 +1,7 @@
 package com.lebaillyapp.beatvibrator.data.service
 
 import android.net.Uri
+import com.lebaillyapp.beatvibrator.domain.FrequencyBand
 import com.lebaillyapp.beatvibrator.domain.VibrationPulse
 import com.lebaillyapp.beatvibrator.domain.audioProcess.DecodingResult
 import com.lebaillyapp.beatvibrator.domain.dsp.AnalysisResult
@@ -19,16 +20,14 @@ class TrackHapticsAnalyzer @Inject constructor(
     private val decoder: AudioProcessorService,
     private val postProcessing: PostProcessingService,
 ) {
-    suspend fun analyze(uri: Uri): List<VibrationPulse> {
-        val config = DspConfig(onsetThreshold = HAPTIC_CANDIDATE_THRESHOLD)
-        val dsp = DspAnalysisService(
-            ButterworthFilter(config.lowPassCutoff), RmsCalculator(), OnsetDetector(), FFT(), BpmDetector(), config,
-        )
+    internal suspend fun analyze(uri: Uri, band: FrequencyBand): List<VibrationPulse> {
         val events = mutableListOf<Pair<Long, Float>>()
         var window: PcmWindow? = null
         decoder.scanAudioFile(uri) { samples, sampleRate ->
             require(sampleRate in 8_000..384_000) { "Unsupported sample rate for haptic analysis" }
-            val active = window ?: PcmWindow(sampleRate, dsp, events).also { window = it }
+            val upper = minOf(band.highHz.toFloat(), sampleRate * 0.48f)
+            if (band.lowHz >= upper) return@scanAudioFile
+            val active = window ?: PcmWindow(sampleRate, band.lowHz, upper, events).also { window = it }
             require(active.sampleRate == sampleRate) { "Audio sample rate changed during analysis" }
             active.append(samples)
         }
@@ -39,9 +38,14 @@ class TrackHapticsAnalyzer @Inject constructor(
 
 private class PcmWindow(
     val sampleRate: Int,
-    private val dsp: DspAnalysisService,
+    private val lowHz: Int,
+    highHz: Float,
     private val events: MutableList<Pair<Long, Float>>,
 ) {
+    private val config = DspConfig(lowPassCutoff = highHz, onsetThreshold = HAPTIC_CANDIDATE_THRESHOLD)
+    private val dsp = DspAnalysisService(
+        ButterworthFilter(config.lowPassCutoff), RmsCalculator(), OnsetDetector(), FFT(), BpmDetector(), config,
+    )
     private val overlap = sampleRate / 5
     private val buffer = FloatArray(sampleRate * 8 + 2 * overlap)
     private var filled = 0
@@ -73,7 +77,7 @@ private class PcmWindow(
         val pcm = if (filled == buffer.size) buffer else buffer.copyOf(filled)
         val decoded = DecodingResult(listOf(pcm), sampleRate, 1, filled.toLong(), filled.toFloat() / sampleRate, 0L)
         // Keep attacks at their recorded timestamps, without snapping to a BPM grid.
-        val analysis = dsp.analyseAudio(decoded, estimateTempo = false)
+        val analysis = dsp.analyseAudio(decoded, estimateTempo = false, highPassHz = lowHz)
         events += weightedOnsets(analysis, offset, start, end)
     }
 }

@@ -7,6 +7,17 @@
     <string name="audio_playback_error">Unable to play this file</string>
     <string name="audio_play">Play</string>
     <string name="audio_pause">Pause</string>
+    <string name="audio_seek">Playback position</string>
+    <string name="vibration_analysis_mode">Analysis mode</string>
+    <string name="vibration_mode_bass">Bass beats</string>
+    <string name="vibration_mode_voice">Voice range</string>
+    <string name="vibration_mode_broad">Broad spectrum</string>
+    <string name="vibration_mode_custom">Custom range</string>
+    <string name="vibration_band_low">Low frequency (Hz)</string>
+    <string name="vibration_band_high">High frequency (Hz)</string>
+    <string name="vibration_band_value">%1$d to %2$d Hz</string>
+    <string name="vibration_band_error">Use 40 to 8000 Hz with at least 40 Hz between limits.</string>
+    <string name="vibration_band_apply">Apply range</string>
     <string name="audio_time_range">%1$s / %2$s</string>
     <string name="vibration_settings">Vibration settings</string>
     <string name="vibration_enabled">Vibrate with music</string>

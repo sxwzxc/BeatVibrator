@@ -1,6 +1,7 @@
 package com.lebaillyapp.beatvibrator
 
 import android.app.Activity
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
@@ -75,6 +76,11 @@ class MainActivity : ComponentActivity() {
 
         pickAudioLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: SecurityException) {
+                    // Some providers only offer a temporary read grant.
+                }
                 lifecycleScope.launch { lifecycle.withResumed { playback.openTrack(uri) } }
             }
         }
@@ -187,7 +193,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         playback.setForeground(false)
-        if (!isChangingConfigurations) playback.pause()
         super.onStop()
     }
 
@@ -206,6 +211,7 @@ private fun PlayerControls(
     val title by playback.trackName.collectAsState()
     val position by playback.positionMs.collectAsState()
     val duration by playback.durationMs.collectAsState()
+    val seekable by playback.seekable.collectAsState()
     var showVibrationSettings by rememberSaveable { mutableStateOf(false) }
 
     PlaybackPanel(
@@ -215,6 +221,8 @@ private fun PlayerControls(
         state = state,
         position = position,
         duration = duration,
+        seekable = seekable,
+        onSeek = playback::seekTo,
         onChooseAudio = onChooseAudio,
         onTogglePlayPause = playback::togglePlayPause,
         onOpenVibrationSettings = { showVibrationSettings = true },
@@ -222,13 +230,16 @@ private fun PlayerControls(
 
     if (showVibrationSettings) {
         val profile by playback.vibration.collectAsState()
+        val analysis by playback.analysis.collectAsState()
         val beats by playback.detectedBeats.collectAsState()
         VibrationSettingsDialog(
             profile = profile,
+            analysis = analysis,
             supported = playback.hasMotor,
             adjustableStrength = playback.adjustableStrength,
             analyzedBeats = beats.takeIf { title != null && state != PlayerState.Preparing },
             onChange = playback::changeVibration,
+            onAnalysisChange = playback::changeAnalysis,
             onPreview = playback::testMotor,
             onClose = { showVibrationSettings = false },
         )

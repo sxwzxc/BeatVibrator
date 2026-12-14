@@ -1,18 +1,29 @@
 package com.lebaillyapp.beatvibrator.data.service
 
 import android.content.Context
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.media.audiofx.HapticGenerator
 import android.net.Uri
+import android.os.Build
+import android.util.Log
 import androidx.annotation.MainThread
 import androidx.annotation.OptIn
+import androidx.annotation.RequiresApi
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackProvider
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -23,73 +34,36 @@ import javax.inject.Singleton
 
 /**
  * Représente l'état simplifié du player audio.
- *
- * Utilisé pour communiquer via [StateFlow] l'état courant du player à l'UI ou à d'autres consommateurs.
  */
 sealed interface PlayerState {
-    /** Player prêt mais inactif, aucune lecture lancée. */
     object Idle : PlayerState
-
-    /** Player en cours de préparation (buffering, chargement des médias). */
     object Preparing : PlayerState
-
-    /** Player en lecture active. */
     object Playing : PlayerState
-
-    /** Player en pause. */
     object Paused : PlayerState
-
-    /** Player arrêté (lecture terminée ou stoppée). */
     object Stopped : PlayerState
-
-    /** Player en erreur. */
     data class Error(val throwable: Throwable) : PlayerState
 }
 
 /**
- * ## Service de lecture audio basé sur Media3 ExoPlayer (version 1.7.1).
- *
- * Ce service encapsule un lecteur audio complet, exposant son état via des [StateFlow]s,
- * et permettant le contrôle via une API simple (play, pause, stop, release).
- *
- * Ce service est conçu pour être injecté via Hilt et utilisé dans le ViewModel ou ailleurs.
- *
- * ### Responsabilités :
- * - Initialiser, préparer et jouer un fichier audio local (via URI).
- * - Exposer l'état du player ([PlayerState]), la position et la durée actuelle.
- * - Gérer la libération des ressources explicitement via [release].
- * - Suivre et rapporter les erreurs rencontrées pendant la lecture.
- * - Conserver le fichier à la fin de la lecture pour permettre sa réécoute.
- *
- * ### Notes :
- * - Le cycle de vie du player est géré manuellement : il faut appeler [release]
- *   lorsque le player n'est plus utilisé (ex : destruction du ViewModel).
- * - Utilisation des coroutines et flow pour l'exposition reactive des états.
- * - Annotations `@MainThread` indiquent que les appels doivent se faire sur le thread UI.
- * - Certaines APIs Media3 sont marquées `@UnstableApi` et peuvent changer.
- *
- * @property context Contexte application injecté via Hilt, utilisé pour instancier ExoPlayer.
+ * Audio playback service powered by Media3 ExoPlayer (1.7.1) with support for
+ * Android native Audio-coupled haptics:
+ * - Unmutes AudioTrack haptic channels via `AudioAttributes.Builder.setHapticChannelsMuted(false)` (Android 10+)
+ * - Attaches real-time `HapticGenerator` to the player's `AudioSessionId` (Android 12+)
  */
 @Singleton
+@OptIn(UnstableApi::class)
 class AudioPlaybackService @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
-
-    /** CoroutineScope lié au thread principal avec SupervisorJob pour éviter la propagation d'erreurs. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-
-    /** Instance interne du player Media3 ExoPlayer, null si non initialisé. */
     private var player: ExoPlayer? = null
 
-    /** Etat interne mutable, exposé via [playerState] en lecture seule. */
     private val _playerState = MutableStateFlow<PlayerState>(PlayerState.Idle)
     val playerState: StateFlow<PlayerState> = _playerState.asStateFlow()
 
-    /** Position courante en millisecondes de la lecture, exposée via Flow. */
     private val _currentPositionMs = MutableStateFlow(0L)
     val currentPositionMs: StateFlow<Long> = _currentPositionMs.asStateFlow()
 
-    /** Durée totale du média en millisecondes, exposée via Flow. */
     private val _durationMs = MutableStateFlow(0L)
     val durationMs: StateFlow<Long> = _durationMs.asStateFlow()
 
@@ -107,38 +81,100 @@ class AudioPlaybackService @Inject constructor(
     private val _track = MutableStateFlow<Track?>(null)
     internal val track = _track.asStateFlow()
 
+    @Volatile
+    private var audioCoupledRequested: Boolean = false
+
+    @Volatile
+    private var trackHasEmbeddedHaptics: Boolean = false
+
+    private var activeAudioSessionId: Int = AudioManager.AUDIO_SESSION_ID_GENERATE
+    private val hapticGeneratorController: HapticGeneratorController? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) HapticGeneratorController() else null
+
+    val audioHapticPlaybackSupported: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            runCatching { AudioManager.isHapticPlaybackSupported() }.getOrDefault(false)
+
+    val hapticGeneratorAvailable: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            runCatching { HapticGenerator.isAvailable() }.getOrDefault(false)
+
     @MainThread
     fun positionWhilePlaying(): Long? = player?.takeIf { it.isPlaying }?.currentPosition
 
-    /** Job coroutine pour la mise à jour périodique de la position pendant la lecture. */
     private var positionJob: Job? = null
 
-    /**
-     * Démarre ou reprend la lecture du fichier audio référencé par [uri].
-     *
-     * Initialise le player si besoin, configure les attributs audio,
-     * prépare la source média et lance la lecture en mode "playWhenReady".
-     *
-     * Lance également une coroutine pour mettre à jour la position et la durée.
-     *
-     * @param uri URI local du fichier audio à jouer.
-     *
-     * @throws IllegalArgumentException si l'URI est invalide ou non accessible.
-     */
+    @OptIn(UnstableApi::class)
+    private val audioTrackProvider = HapticAwareAudioTrackProvider(
+        shouldUnmuteHapticChannels = {
+            // Keep haptic channels unmuted for regular streams so HapticGenerator toggles
+            // instantaneously without rebuilding AudioTrack; for tracks with embedded OGG
+            // haptic channels, honor the user's Audio-coupled haptics toggle.
+            audioCoupledRequested || !trackHasEmbeddedHaptics
+        },
+    )
+
     @OptIn(UnstableApi::class)
     @MainThread
-    internal fun sessionPlayer(): ExoPlayer = player ?: ExoPlayer.Builder(context).build().apply {
+    internal fun sessionPlayer(): ExoPlayer = player ?: run {
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioTrackProvider(audioTrackProvider)
+                .build()
+        }
+
+        ExoPlayer.Builder(context, renderersFactory).build().apply {
             setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                     .build(),
-                true
+                true,
             )
             setHandleAudioBecomingNoisy(true)
             addListener(playerListener)
+            addAnalyticsListener(analyticsListener)
+            activeAudioSessionId = audioSessionId
             player = this
+            syncHapticGenerator()
         }
+    }
+
+    /**
+     * Controls Android native Audio-coupled haptics (`setHapticChannelsMuted(false)` and `HapticGenerator`).
+     * When a track already carries embedded OGG haptic channels (`ANDROID_HAPTIC`), `HapticGenerator`
+     * is kept off so it does not overwrite the authored haptic stream.
+     */
+    @OptIn(UnstableApi::class)
+    @MainThread
+    internal fun setAudioCoupledHaptics(active: Boolean, hasEmbeddedHaptics: Boolean) {
+        val embeddedChanged = trackHasEmbeddedHaptics != hasEmbeddedHaptics
+        val requestChanged = audioCoupledRequested != active
+        audioCoupledRequested = active
+        trackHasEmbeddedHaptics = hasEmbeddedHaptics
+
+        player?.let { current ->
+            if (activeAudioSessionId == AudioManager.AUDIO_SESSION_ID_GENERATE) {
+                activeAudioSessionId = current.audioSessionId
+            }
+            if ((requestChanged || embeddedChanged) && hasEmbeddedHaptics && current.playbackState == Player.STATE_READY) {
+                // Recreate AudioTrack when toggling embedded OGG haptic channel mute mid-track.
+                val resumePos = current.currentPosition
+                val wasPlaying = current.playWhenReady
+                current.stop()
+                current.prepare()
+                if (resumePos > 0L) current.seekTo(resumePos)
+                current.playWhenReady = wasPlaying
+            }
+        }
+        syncHapticGenerator()
+    }
 
     @OptIn(UnstableApi::class)
     @MainThread
@@ -160,23 +196,11 @@ class AudioPlaybackService @Inject constructor(
         }
     }
 
-    /**
-     * Met en pause la lecture si le player est en lecture.
-     *
-     * Ne fait rien si le player n'est pas initialisé ou déjà en pause.
-     */
     @MainThread
     fun pause() {
-        player?.let { p ->
-            p.pause()
-        }
+        player?.pause()
     }
 
-    /**
-     * Reprend la lecture si le player est en pause et prêt.
-     *
-     * Ne fait rien si le player n'est pas initialisé ou déjà en lecture.
-     */
     @MainThread
     fun resume() {
         player?.let { p ->
@@ -188,12 +212,6 @@ class AudioPlaybackService @Inject constructor(
         }
     }
 
-    /**
-     * Stoppe la lecture en cours, remet la position à zéro,
-     * et met le player dans l'état [PlayerState.Stopped].
-     *
-     * Annule également la mise à jour périodique de la position.
-     */
     @MainThread
     fun stop() {
         player?.let { p ->
@@ -202,36 +220,30 @@ class AudioPlaybackService @Inject constructor(
             _currentPositionMs.value = 0L
         }
         positionJob?.cancel()
+        releaseHapticGenerator()
     }
 
-    /**
-     * Permet de naviguer à une position spécifique dans le fichier audio.
-     *
-     * @param positionMs Position en millisecondes où positionner la lecture.
-     */
     @MainThread
     fun seekTo(positionMs: Long) {
         player?.takeIf { it.isCurrentMediaItemSeekable && it.duration > 0L }
             ?.let { it.seekTo(positionMs.coerceIn(0L, it.duration)) }
     }
 
-    /**
-     * Libère les ressources du player ExoPlayer.
-     *
-     * Cette méthode doit être appelée impérativement lors de la destruction
-     * du ViewModel ou de l'application pour éviter les fuites mémoire.
-     *
-     * Annule la mise à jour périodique et remet les flows à leur état initial.
-     */
+    @OptIn(UnstableApi::class)
     @MainThread
     fun release() {
         positionJob?.cancel()
         positionJob = null
+        releaseHapticGenerator()
         player?.run {
+            removeAnalyticsListener(analyticsListener)
             removeListener(playerListener)
             release()
         }
         player = null
+        activeAudioSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE
+        audioCoupledRequested = false
+        trackHasEmbeddedHaptics = false
         _transportPlaying.value = false
         _seekable.value = false
         _track.value = null
@@ -240,15 +252,6 @@ class AudioPlaybackService @Inject constructor(
         _durationMs.value = 0L
     }
 
-    /**
-     * Construit un [MediaSource] pour Media3 ExoPlayer à partir d'un [Uri] local.
-     *
-     * Utilise un [DefaultDataSource.Factory] et un [ProgressiveMediaSource.Factory]
-     * pour lire les fichiers classiques (MP3, WAV, etc).
-     *
-     * @param uri URI du fichier audio local.
-     * @return MediaSource prêt à être utilisé par ExoPlayer.
-     */
     @OptIn(UnstableApi::class)
     private fun buildMediaSource(uri: Uri, title: String): MediaSource {
         val dataSourceFactory = DefaultDataSource.Factory(context)
@@ -257,19 +260,48 @@ class AudioPlaybackService @Inject constructor(
         return ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(item)
     }
 
-    /**
-     * Listener ExoPlayer pour suivre les changements d'état et erreurs.
-     *
-     * Met à jour le [StateFlow] interne [_playerState] en fonction
-     * des événements reçus du player.
-     */
-    private val playerListener = object : Player.Listener {
+    @MainThread
+    private fun syncHapticGenerator() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val controller = hapticGeneratorController ?: return
+        val shouldRunGenerator = audioCoupledRequested &&
+            !trackHasEmbeddedHaptics &&
+            hapticGeneratorAvailable &&
+            activeAudioSessionId != AudioManager.AUDIO_SESSION_ID_GENERATE &&
+            activeAudioSessionId > 0
 
+        if (shouldRunGenerator) {
+            controller.enable(activeAudioSessionId)
+        } else {
+            controller.release()
+        }
+    }
+
+    @MainThread
+    private fun releaseHapticGenerator() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            hapticGeneratorController?.release()
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private val analyticsListener = object : AnalyticsListener {
+        override fun onAudioSessionIdChanged(eventTime: AnalyticsListener.EventTime, audioSessionId: Int) {
+            activeAudioSessionId = audioSessionId
+            syncHapticGenerator()
+        }
+    }
+
+    private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             _seekable.value = player.isCurrentMediaItemSeekable && player.duration > 0L
         }
 
-        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
             _currentPositionMs.value = newPosition.positionMs
             _positionDiscontinuity.value++
         }
@@ -278,14 +310,8 @@ class AudioPlaybackService @Inject constructor(
             when (state) {
                 Player.STATE_BUFFERING -> _playerState.value = PlayerState.Preparing
                 Player.STATE_READY -> {
-                    // Mettre à jour la durée dès que possible
                     _durationMs.value = player?.duration?.takeIf { it != C.TIME_UNSET } ?: 0L
-
-                    if (player?.isPlaying == true) {
-                        _playerState.value = PlayerState.Playing
-                    } else {
-                        _playerState.value = PlayerState.Paused
-                    }
+                    _playerState.value = if (player?.isPlaying == true) PlayerState.Playing else PlayerState.Paused
                 }
                 Player.STATE_ENDED -> {
                     _playerState.value = PlayerState.Stopped
@@ -323,5 +349,56 @@ class AudioPlaybackService @Inject constructor(
         override fun onPlayerError(error: PlaybackException) {
             _playerState.value = PlayerState.Error(error)
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private class HapticGeneratorController {
+        private var generator: HapticGenerator? = null
+        private var attachedSessionId: Int = AudioManager.AUDIO_SESSION_ID_GENERATE
+
+        fun enable(audioSessionId: Int) {
+            if (generator != null && attachedSessionId != audioSessionId) {
+                release()
+            }
+            try {
+                val active = generator ?: HapticGenerator.create(audioSessionId)?.also {
+                    generator = it
+                    attachedSessionId = audioSessionId
+                }
+                active?.setEnabled(true)
+            } catch (error: Throwable) {
+                Log.w(TAG, "Unable to enable HapticGenerator: ${error.javaClass.simpleName}")
+                release()
+            }
+        }
+
+        fun release() {
+            val existing = generator ?: return
+            generator = null
+            attachedSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE
+            runCatching { existing.setEnabled(false) }
+            runCatching { existing.release() }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private class HapticAwareAudioTrackProvider(
+        private val shouldUnmuteHapticChannels: () -> Boolean,
+    ) : DefaultAudioTrackProvider() {
+        override fun customizeAudioTrackBuilder(audioTrackBuilder: AudioTrack.Builder): AudioTrack.Builder {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val attributes = android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .setHapticChannelsMuted(!shouldUnmuteHapticChannels())
+                    .build()
+                audioTrackBuilder.setAudioAttributes(attributes)
+            }
+            return audioTrackBuilder
+        }
+    }
+
+    private companion object {
+        const val TAG = "AudioPlaybackService"
     }
 }

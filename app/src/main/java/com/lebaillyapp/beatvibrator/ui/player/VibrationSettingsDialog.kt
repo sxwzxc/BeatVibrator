@@ -1,8 +1,11 @@
 package com.lebaillyapp.beatvibrator.ui.player
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -14,78 +17,242 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.lebaillyapp.beatvibrator.R
-import com.lebaillyapp.beatvibrator.domain.VibrationProfile
 import com.lebaillyapp.beatvibrator.domain.FrequencyBand
 import com.lebaillyapp.beatvibrator.domain.HapticAnalysisMode
 import com.lebaillyapp.beatvibrator.domain.HapticAnalysisProfile
+import com.lebaillyapp.beatvibrator.domain.HapticCapabilities
+import com.lebaillyapp.beatvibrator.domain.HapticOutputMode
+import com.lebaillyapp.beatvibrator.domain.VibrationProfile
 import kotlin.math.roundToInt
 
 @Composable
 internal fun VibrationSettingsDialog(
     profile: VibrationProfile,
     analysis: HapticAnalysisProfile,
+    capabilities: HapticCapabilities,
     supported: Boolean,
     adjustableStrength: Boolean,
     analyzedBeats: Int?,
+    analyzedLevels: Int?,
     onChange: (VibrationProfile) -> Unit,
     onAnalysisChange: (HapticAnalysisProfile) -> Unit,
     onPreview: () -> Unit,
     onClose: () -> Unit,
 ) {
     val enabled = supported && profile.enabled
+    val directHardwareAudioMode =
+        profile.outputMode == HapticOutputMode.AUDIO_COUPLED && capabilities.usesHardwareAudioCoupledPath
+    val waveformControlsEnabled = enabled && !directHardwareAudioMode
     val toggleLabel = stringResource(R.string.vibration_enabled)
+
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(stringResource(R.string.vibration_settings)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(toggleLabel, modifier = Modifier.weight(1f))
-                    Switch(profile.enabled, { onChange(profile.copy(enabled = it)) }, enabled = supported,
-                        modifier = Modifier.semantics { contentDescription = toggleLabel })
+                    Switch(
+                        checked = profile.enabled,
+                        onCheckedChange = { onChange(profile.copy(enabled = it)) },
+                        enabled = supported,
+                        modifier = Modifier.semantics { contentDescription = toggleLabel },
+                    )
                 }
+
                 val status = when {
                     !supported -> stringResource(R.string.vibration_unavailable)
                     analyzedBeats == null -> null
                     analyzedBeats == 0 -> stringResource(R.string.vibration_no_beats)
+                    analyzedLevels != null && analyzedLevels > 1 ->
+                        stringResource(R.string.vibration_beats_with_levels, analyzedBeats, analyzedLevels)
                     else -> stringResource(R.string.vibration_beats, analyzedBeats)
                 }
                 if (status != null) Text(status, style = MaterialTheme.typography.bodySmall)
 
-                AnalysisSettings(analysis, enabled, onAnalysisChange)
+                OutputModeSelector(
+                    selected = profile.outputMode,
+                    capabilities = capabilities,
+                    enabled = enabled,
+                    onSelect = { onChange(profile.copy(outputMode = it)) },
+                )
 
-                VibrationSlider(stringResource(R.string.vibration_strength), profile.strengthPercent,
-                    VibrationProfile.strengthRange, enabled && adjustableStrength) { onChange(profile.copy(strengthPercent = it)) }
-                if (supported && !adjustableStrength) Text(stringResource(R.string.vibration_fixed_strength), style = MaterialTheme.typography.bodySmall)
-                VibrationSlider(stringResource(R.string.vibration_sensitivity), profile.sensitivityPercent,
-                    VibrationProfile.sensitivityRange, enabled) { onChange(profile.copy(sensitivityPercent = it)) }
-                VibrationSlider(stringResource(R.string.vibration_length), profile.lengthPercent,
-                    VibrationProfile.lengthRange, enabled) { onChange(profile.copy(lengthPercent = it)) }
+                if (directHardwareAudioMode && enabled) {
+                    Text(
+                        text = stringResource(R.string.vibration_audio_coupled_hal_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                AnalysisSettings(analysis, waveformControlsEnabled, onAnalysisChange)
+
+                VibrationSlider(
+                    label = stringResource(R.string.vibration_strength),
+                    value = profile.strengthPercent,
+                    range = VibrationProfile.strengthRange,
+                    enabled = waveformControlsEnabled && (adjustableStrength || capabilities.miHapticAvailable),
+                ) { onChange(profile.copy(strengthPercent = it)) }
+                if (supported && !adjustableStrength && !capabilities.miHapticAvailable) {
+                    Text(stringResource(R.string.vibration_fixed_strength), style = MaterialTheme.typography.bodySmall)
+                }
+
+                VibrationSlider(
+                    label = stringResource(R.string.vibration_sensitivity),
+                    value = profile.sensitivityPercent,
+                    range = VibrationProfile.sensitivityRange,
+                    enabled = waveformControlsEnabled,
+                ) { onChange(profile.copy(sensitivityPercent = it)) }
+
+                VibrationSlider(
+                    label = stringResource(R.string.vibration_length),
+                    value = profile.lengthPercent,
+                    range = VibrationProfile.lengthRange,
+                    enabled = waveformControlsEnabled,
+                ) { onChange(profile.copy(lengthPercent = it)) }
+
                 VibrationSlider(
                     label = stringResource(R.string.vibration_audio_delay),
                     value = profile.audioDelayMs,
                     range = VibrationProfile.audioDelayRange,
-                    enabled = enabled,
+                    enabled = waveformControlsEnabled,
                     valueFormat = R.string.vibration_audio_delay_ms,
                 ) { onChange(profile.copy(audioDelayMs = it)) }
-                VibrationSlider(stringResource(R.string.vibration_timing), profile.timingMs,
-                    VibrationProfile.timingRange, enabled, valueFormat = R.string.vibration_ms) { onChange(profile.copy(timingMs = it)) }
-                OutlinedButton(onClick = onPreview, enabled = supported) { Text(stringResource(R.string.vibration_preview)) }
+
+                VibrationSlider(
+                    label = stringResource(R.string.vibration_timing),
+                    value = profile.timingMs,
+                    range = VibrationProfile.timingRange,
+                    enabled = waveformControlsEnabled,
+                    valueFormat = R.string.vibration_ms,
+                ) { onChange(profile.copy(timingMs = it)) }
+
+                OutlinedButton(onClick = onPreview, enabled = supported) {
+                    Text(stringResource(R.string.vibration_preview))
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = {
-                onChange(VibrationProfile())
-                onAnalysisChange(HapticAnalysisProfile())
-            }, enabled = supported) { Text(stringResource(R.string.vibration_reset)) }
+            TextButton(
+                onClick = {
+                    onChange(VibrationProfile())
+                    onAnalysisChange(HapticAnalysisProfile())
+                },
+                enabled = supported,
+            ) { Text(stringResource(R.string.vibration_reset)) }
         },
         confirmButton = { TextButton(onClose) { Text(stringResource(R.string.vibration_done)) } },
     )
+}
+
+@Composable
+private fun OutputModeSelector(
+    selected: HapticOutputMode,
+    capabilities: HapticCapabilities,
+    enabled: Boolean,
+    onSelect: (HapticOutputMode) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = stringResource(R.string.vibration_output_mode),
+            style = MaterialTheme.typography.labelLarge,
+        )
+
+        val miHapticStatus = stringResource(
+            if (capabilities.miHapticAvailable) {
+                R.string.vibration_output_mihaptic_ready
+            } else {
+                R.string.vibration_output_mihaptic_fallback
+            },
+        )
+        OutputModeOption(
+            title = stringResource(R.string.vibration_output_mihaptic_title),
+            subtitle = miHapticStatus,
+            selected = selected == HapticOutputMode.MIHAPTIC_WAVEFORM,
+            enabled = enabled,
+            onClick = { onSelect(HapticOutputMode.MIHAPTIC_WAVEFORM) },
+        )
+
+        val audioCoupledStatus = stringResource(
+            when {
+                capabilities.trackHasHapticChannels && capabilities.audioHapticPlaybackSupported ->
+                    R.string.vibration_output_audio_ogg_ready
+                capabilities.hapticGeneratorAvailable ->
+                    R.string.vibration_output_audio_generator_ready
+                capabilities.audioHapticPlaybackSupported ->
+                    R.string.vibration_output_audio_unmuted_fallback
+                else ->
+                    R.string.vibration_output_audio_fallback
+            },
+        )
+        OutputModeOption(
+            title = stringResource(R.string.vibration_output_audio_title),
+            subtitle = audioCoupledStatus,
+            selected = selected == HapticOutputMode.AUDIO_COUPLED,
+            enabled = enabled,
+            onClick = { onSelect(HapticOutputMode.AUDIO_COUPLED) },
+        )
+    }
+}
+
+@Composable
+private fun OutputModeOption(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = if (enabled) 0.55f else 0.25f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 0.28f else 0.14f)
+    }
+    val borderColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = Role.RadioButton,
+                onClick = onClick,
+            ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            RadioButton(
+                selected = selected,
+                onClick = null,
+                enabled = enabled,
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(text = title, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -112,8 +279,10 @@ private fun AnalysisSettings(
     if (profile.mode == HapticAnalysisMode.CUSTOM) {
         CustomBandFields(profile.custom, enabled) { onChange(profile.copy(custom = it)) }
     } else {
-        Text(stringResource(R.string.vibration_band_value, profile.band.lowHz, profile.band.highHz),
-            style = MaterialTheme.typography.bodySmall)
+        Text(
+            stringResource(R.string.vibration_band_value, profile.band.lowHz, profile.band.highHz),
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 
@@ -126,16 +295,38 @@ private fun CustomBandFields(band: FrequencyBand, enabled: Boolean, onApply: (Fr
         draft.highHz in (draft.lowHz + HapticAnalysisProfile.MIN_WIDTH_HZ)..HapticAnalysisProfile.MAX_HZ
     fun clean(value: String) = value.filter { it in '0'..'9' }.take(4)
     val keyboard = KeyboardOptions(keyboardType = KeyboardType.Number)
-    OutlinedTextField(low, { low = clean(it) }, label = { Text(stringResource(R.string.vibration_band_low)) },
-        modifier = Modifier.fillMaxWidth(), enabled = enabled, isError = !valid, singleLine = true, keyboardOptions = keyboard)
-    OutlinedTextField(high, { high = clean(it) }, label = { Text(stringResource(R.string.vibration_band_high)) },
-        modifier = Modifier.fillMaxWidth(), enabled = enabled, isError = !valid, singleLine = true, keyboardOptions = keyboard)
+    OutlinedTextField(
+        low,
+        { low = clean(it) },
+        label = { Text(stringResource(R.string.vibration_band_low)) },
+        modifier = Modifier.fillMaxWidth(),
+        enabled = enabled,
+        isError = !valid,
+        singleLine = true,
+        keyboardOptions = keyboard,
+    )
+    OutlinedTextField(
+        high,
+        { high = clean(it) },
+        label = { Text(stringResource(R.string.vibration_band_high)) },
+        modifier = Modifier.fillMaxWidth(),
+        enabled = enabled,
+        isError = !valid,
+        singleLine = true,
+        keyboardOptions = keyboard,
+    )
     if (!valid) {
-        Text(stringResource(R.string.vibration_band_error), color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodySmall)
+        Text(
+            stringResource(R.string.vibration_band_error),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
-    OutlinedButton(onClick = { onApply(draft) }, enabled = enabled && valid && draft != band,
-        modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.vibration_band_apply)) }
+    OutlinedButton(
+        onClick = { onApply(draft) },
+        enabled = enabled && valid && draft != band,
+        modifier = Modifier.heightIn(min = 48.dp),
+    ) { Text(stringResource(R.string.vibration_band_apply)) }
 }
 
 private val HapticAnalysisMode.label: Int

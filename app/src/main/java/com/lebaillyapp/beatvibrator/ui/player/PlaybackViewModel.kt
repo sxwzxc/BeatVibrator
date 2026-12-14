@@ -11,14 +11,16 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.lebaillyapp.beatvibrator.R
 import com.lebaillyapp.beatvibrator.data.service.AudioPlaybackService
-import com.lebaillyapp.beatvibrator.data.service.PlayerState
 import com.lebaillyapp.beatvibrator.data.service.PlaybackSessionService
+import com.lebaillyapp.beatvibrator.data.service.PlayerState
 import com.lebaillyapp.beatvibrator.data.service.TrackHapticsAnalyzer
 import com.lebaillyapp.beatvibrator.data.service.TrackVibrator
-import com.lebaillyapp.beatvibrator.domain.VibrationPulse
-import com.lebaillyapp.beatvibrator.domain.VibrationProfile
 import com.lebaillyapp.beatvibrator.domain.FrequencyBand
 import com.lebaillyapp.beatvibrator.domain.HapticAnalysisProfile
+import com.lebaillyapp.beatvibrator.domain.HapticCapabilities
+import com.lebaillyapp.beatvibrator.domain.HapticOutputMode
+import com.lebaillyapp.beatvibrator.domain.VibrationProfile
+import com.lebaillyapp.beatvibrator.domain.VibrationPulse
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -45,6 +47,18 @@ class PlaybackViewModel @Inject constructor(
     private val analyzer: TrackHapticsAnalyzer,
     private val vibrator: TrackVibrator,
 ) : ViewModel() {
+    private data class AnalyzedTrackHaptics(
+        val pulses: List<VibrationPulse> = emptyList(),
+        val hasEmbeddedHaptics: Boolean = false,
+    )
+
+    private data class HapticPlaybackState(
+        val trackHaptics: AnalyzedTrackHaptics,
+        val profile: VibrationProfile,
+        val playing: Boolean,
+        val foreground: Boolean,
+    )
+
     private val session = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackSessionService::class.java)))
         .buildAsync()
     private val preparingHaptics = MutableStateFlow(false)
@@ -62,7 +76,7 @@ class PlaybackViewModel @Inject constructor(
     private var preparation: Job? = null
     private var selectedUri = playback.track.value?.uri
     private var startWhenReady = false
-    private val timeline = MutableStateFlow<List<VibrationPulse>>(emptyList())
+    private val trackHaptics = MutableStateFlow(AnalyzedTrackHaptics())
     private val inForeground = MutableStateFlow(false)
     private val vibrationPreferences = context.getSharedPreferences("vibration", Context.MODE_PRIVATE)
     private val _analysis = MutableStateFlow(with(vibrationPreferences) {
@@ -73,13 +87,29 @@ class PlaybackViewModel @Inject constructor(
     internal val vibration = _vibration.asStateFlow()
     internal val hasMotor = vibrator.available
     internal val adjustableStrength = vibrator.canAdjustStrength
-    internal val detectedBeats = timeline.map { it.size }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+    internal val detectedBeats = trackHaptics.map { it.pulses.size }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+    internal val detectedLevels = trackHaptics
+        .map { state -> state.pulses.map { it.level }.distinct().size }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+    internal val hapticCapabilities = trackHaptics
+        .map { state -> buildCapabilities(state.hasEmbeddedHaptics) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, buildCapabilities(false))
+
+    private fun buildCapabilities(hasEmbeddedHaptics: Boolean): HapticCapabilities = HapticCapabilities(
+        miHapticAvailable = vibrator.miHapticAvailable,
+        audioHapticPlaybackSupported = playback.audioHapticPlaybackSupported,
+        hapticGeneratorAvailable = playback.hapticGeneratorAvailable,
+        trackHasHapticChannels = hasEmbeddedHaptics,
+    )
 
     internal fun changeVibration(profile: VibrationProfile) {
         if (profile == _vibration.value) return
         _vibration.value = profile
         vibrationPreferences.edit().putString("profile", profile.serialize()).apply()
-        if (!profile.enabled) vibrator.cancel()
+        if (!profile.enabled) {
+            playback.setAudioCoupledHaptics(false, trackHaptics.value.hasEmbeddedHaptics)
+            vibrator.cancel()
+        }
     }
 
     internal fun testMotor() {
@@ -89,24 +119,74 @@ class PlaybackViewModel @Inject constructor(
     init {
         selectedUri?.let(::analyzeTrack)
         viewModelScope.launch {
-            combine(timeline, _vibration, playback.transportPlaying, inForeground, playback.positionDiscontinuity) {
-                pulses, profile, playing, foreground, _ ->
-                if (playing && foreground && profile.enabled && pulses.isNotEmpty()) pulses to profile else null
-            }.collectLatest { active ->
-                if (active != null) vibrator.follow(active.first, active.second, playback::positionWhilePlaying)
+            combine(
+                trackHaptics,
+                _vibration,
+                playback.transportPlaying,
+                inForeground,
+                playback.positionDiscontinuity,
+            ) { haptics, profile, playing, foreground, _ ->
+                HapticPlaybackState(haptics, profile, playing, foreground)
+            }.collectLatest { state ->
+                val activeAudioCoupled = state.playing &&
+                    state.foreground &&
+                    state.profile.enabled &&
+                    state.profile.outputMode == HapticOutputMode.AUDIO_COUPLED
+
+                playback.setAudioCoupledHaptics(
+                    active = activeAudioCoupled,
+                    hasEmbeddedHaptics = state.trackHaptics.hasEmbeddedHaptics,
+                )
+
+                if (!state.playing || !state.foreground || !state.profile.enabled) {
+                    vibrator.cancel()
+                    return@collectLatest
+                }
+
+                val capabilities = buildCapabilities(state.trackHaptics.hasEmbeddedHaptics)
+                when (state.profile.outputMode) {
+                    HapticOutputMode.MIHAPTIC_WAVEFORM -> {
+                        if (state.trackHaptics.pulses.isNotEmpty()) {
+                            vibrator.follow(
+                                pulses = state.trackHaptics.pulses,
+                                profile = state.profile,
+                                position = playback::positionWhilePlaying,
+                                continuousFallback = false,
+                            )
+                        }
+                    }
+
+                    HapticOutputMode.AUDIO_COUPLED -> {
+                        if (capabilities.usesHardwareAudioCoupledPath) {
+                            // Avoid competing Vibrator HAL calls while Android Audio HAL drives the motor.
+                            vibrator.cancel()
+                        } else if (state.trackHaptics.pulses.isNotEmpty()) {
+                            vibrator.follow(
+                                pulses = state.trackHaptics.pulses,
+                                profile = state.profile,
+                                position = playback::positionWhilePlaying,
+                                continuousFallback = true,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 
     fun setForeground(value: Boolean) {
         inForeground.value = value
-        if (!value) vibrator.cancel()
+        if (!value) {
+            playback.setAudioCoupledHaptics(false, trackHaptics.value.hasEmbeddedHaptics)
+            vibrator.cancel()
+        }
     }
 
     fun openTrack(uri: Uri) {
         preparation?.cancel()
         nameLookup?.cancel()
-        timeline.value = emptyList()
+        trackHaptics.value = AnalyzedTrackHaptics()
+        playback.setAudioCoupledHaptics(false, hasEmbeddedHaptics = false)
         vibrator.cancel()
         playback.pause()
         startError.value = null
@@ -131,15 +211,21 @@ class PlaybackViewModel @Inject constructor(
 
     private fun analyzeTrack(uri: Uri) {
         preparation?.cancel()
-        timeline.value = emptyList()
+        trackHaptics.value = AnalyzedTrackHaptics()
         preparingHaptics.value = startWhenReady
         val band = _analysis.value.band
         preparation = viewModelScope.launch {
+            val hasEmbeddedHaptics = if (vibrator.available) detectEmbeddedHaptics(uri) else false
             val pulses = if (vibrator.available) prepareHaptics(uri, band) else emptyList()
             if (startWhenReady) {
                 try {
                     checkNotNull(withTimeoutOrNull(10_000L) { awaitSession() }) { "Playback session unavailable" }
                     inForeground.first { it }
+                    val profile = _vibration.value
+                    playback.setAudioCoupledHaptics(
+                        active = profile.enabled && profile.outputMode == HapticOutputMode.AUDIO_COUPLED,
+                        hasEmbeddedHaptics = hasEmbeddedHaptics,
+                    )
                     val title = _trackName.value ?: context.getString(R.string.selected_audio)
                     playback.play(uri, title = title)
                 } catch (cancelled: CancellationException) {
@@ -149,7 +235,12 @@ class PlaybackViewModel @Inject constructor(
                 }
                 startWhenReady = false
             }
-            if (startError.value == null) timeline.value = pulses
+            if (startError.value == null) {
+                trackHaptics.value = AnalyzedTrackHaptics(
+                    pulses = pulses,
+                    hasEmbeddedHaptics = hasEmbeddedHaptics,
+                )
+            }
             preparingHaptics.value = false
         }
     }
@@ -169,6 +260,7 @@ class PlaybackViewModel @Inject constructor(
 
     fun pause() {
         playback.pause()
+        playback.setAudioCoupledHaptics(false, trackHaptics.value.hasEmbeddedHaptics)
         vibrator.cancel()
     }
 
@@ -179,8 +271,17 @@ class PlaybackViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        playback.setAudioCoupledHaptics(false, trackHaptics.value.hasEmbeddedHaptics)
         vibrator.cancel()
         MediaController.releaseFuture(session)
+    }
+
+    private suspend fun detectEmbeddedHaptics(uri: Uri): Boolean = try {
+        withTimeoutOrNull(2_000L) { analyzer.hasEmbeddedHapticChannels(uri) } ?: false
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
     }
 
     private suspend fun prepareHaptics(uri: Uri, band: FrequencyBand): List<VibrationPulse> = try {

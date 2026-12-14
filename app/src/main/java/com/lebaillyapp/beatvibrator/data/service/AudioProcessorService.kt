@@ -6,6 +6,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import com.lebaillyapp.beatvibrator.domain.audioProcess.DecodingResult
@@ -66,6 +67,29 @@ class AudioProcessorService @Inject constructor(
 
     internal suspend fun scanAudioFile(fileUri: Uri, consume: suspend (FloatArray, Int) -> Unit) {
         decode(fileUri, consume)
+    }
+
+    /**
+     * Inspects audio track metadata for embedded Android haptic channels (e.g. OGG ANDROID_HAPTIC).
+     */
+    internal suspend fun detectHapticChannelCount(fileUri: Uri): Int = withContext(Dispatchers.IO) {
+        var extractor: MediaExtractor? = null
+        try {
+            extractor = MediaExtractor().apply { setDataSource(context, fileUri, null) }
+            val trackIndex = findAudioTrack(extractor)
+            if (trackIndex < 0) return@withContext 0
+            val format = extractor.getTrackFormat(trackIndex)
+            val key = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                MediaFormat.KEY_HAPTIC_CHANNEL_COUNT
+            } else {
+                "haptic-channel-count"
+            }
+            if (format.containsKey(key)) format.getInteger(key).coerceAtLeast(0) else 0
+        } catch (_: Exception) {
+            0
+        } finally {
+            extractor?.release()
+        }
     }
 
     private suspend fun decode(

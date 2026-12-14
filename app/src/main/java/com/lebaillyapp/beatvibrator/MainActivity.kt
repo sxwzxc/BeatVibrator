@@ -231,13 +231,18 @@ private fun PlayerControls(
     if (showVibrationSettings) {
         val profile by playback.vibration.collectAsState()
         val analysis by playback.analysis.collectAsState()
+        val capabilities by playback.hapticCapabilities.collectAsState()
         val beats by playback.detectedBeats.collectAsState()
+        val levels by playback.detectedLevels.collectAsState()
+        val ready = title != null && state != PlayerState.Preparing
         VibrationSettingsDialog(
             profile = profile,
             analysis = analysis,
+            capabilities = capabilities,
             supported = playback.hasMotor,
             adjustableStrength = playback.adjustableStrength,
-            analyzedBeats = beats.takeIf { title != null && state != PlayerState.Preparing },
+            analyzedBeats = beats.takeIf { ready },
+            analyzedLevels = levels.takeIf { ready },
             onChange = playback::changeVibration,
             onAnalysisChange = playback::changeAnalysis,
             onPreview = playback::testMotor,

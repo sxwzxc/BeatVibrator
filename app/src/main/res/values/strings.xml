@@ -8,6 +8,16 @@
     <string name="audio_play">Play</string>
     <string name="audio_pause">Pause</string>
     <string name="audio_seek">Playback position</string>
+    <string name="vibration_output_mode">Vibration output mode</string>
+    <string name="vibration_output_mihaptic_title">MiHaptic HE (Dynamic Waveform)</string>
+    <string name="vibration_output_mihaptic_ready">MiHaptic HE hardware channel ready (frequency &amp; curve)</string>
+    <string name="vibration_output_mihaptic_fallback">Multi-level Android waveform fallback (MiHaptic unavailable)</string>
+    <string name="vibration_output_audio_title">Android Audio-Coupled Haptics</string>
+    <string name="vibration_output_audio_ogg_ready">Native OGG haptic channel active</string>
+    <string name="vibration_output_audio_generator_ready">HapticGenerator real-time audio-to-haptics ready</string>
+    <string name="vibration_output_audio_unmuted_fallback">Haptic channels unmuted (no HapticGenerator HAL, envelope fallback)</string>
+    <string name="vibration_output_audio_fallback">Continuous envelope fallback (Audio-coupled HAL unavailable)</string>
+    <string name="vibration_audio_coupled_hal_note">Driven in real time by Android Audio HAL. Band and sync sliders apply to waveform mode.</string>
     <string name="vibration_analysis_mode">Analysis mode</string>
     <string name="vibration_mode_bass">Bass beats</string>
     <string name="vibration_mode_voice">Voice range</string>
@@ -33,6 +43,7 @@
     <string name="vibration_fixed_strength">Fixed-strength vibrator</string>
     <string name="vibration_no_beats">No vibration beats detected</string>
     <string name="vibration_beats">Detected beats: %1$d</string>
+    <string name="vibration_beats_with_levels">Detected beats: %1$d (%2$d dynamic levels)</string>
     <string name="vibration_ms">%1$+d ms</string>
     <string name="vibration_audio_delay_ms">%1$d ms</string>
     <string name="vibration_percent">%1$d%%</string>

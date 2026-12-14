@@ -1,3 +1,6 @@
+import java.nio.file.Files
+import java.util.Base64
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,6 +8,12 @@ plugins {
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
 }
+
+val signReleaseInCi = providers.environmentVariable("CI_SIGN_ANDROID_RELEASE").orNull == "true"
+
+fun signingSecret(name: String): String = providers.environmentVariable(name).orNull
+    ?.takeIf { it.isNotBlank() }
+    ?: error("Missing Android release signing secret: $name")
 
 android {
     namespace = "com.lebaillyapp.beatvibrator"
@@ -20,8 +29,24 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val ciReleaseSigning = if (signReleaseInCi) {
+        signingConfigs.create("ciRelease") {
+            storeType = "JKS"
+            storePassword = signingSecret("ANDROID_KEYSTORE_PASSWORD")
+            keyAlias = signingSecret("ANDROID_KEY_ALIAS")
+            keyPassword = signingSecret("ANDROID_KEY_PASSWORD")
+
+            val keystoreBytes = Base64.getDecoder().decode(signingSecret("ANDROID_KEYSTORE_BASE64").trim())
+            storeFile = Files.createTempFile("beatvibrator-release-", ".jks").toFile().apply {
+                deleteOnExit()
+                writeBytes(keystoreBytes)
+            }
+        }
+    } else null
+
     buildTypes {
         release {
+            signingConfig = ciReleaseSigning
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

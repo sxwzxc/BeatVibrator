@@ -230,6 +230,38 @@ A step-by-step breakdown of the signal processing path:
   - Coroutines: for async processing
   - Media3 Exoplayer : 1.7.1+ (K2 compatibility)
 
+ ### Download an APK from GitHub Actions
+
+ Pushes to `master` upload `BeatVibrator-debug.apk` to **Actions > Artifacts**.
+ No local Android build setup is needed.
+
+ To publish manually, go to **Actions > Build Android APK > Run workflow**,
+ select `master`, and leave **Publish a signed APK** enabled. The dispatch
+ creates `v-build-<run ID>` at the selected commit and starts a second workflow
+ run for that tag to build and publish the APKs. Rerunning the same dispatch
+ reuses its tag; starting a new dispatch creates a new tag. Uncheck the option
+ for a Debug build without publishing.
+
+ To publish a signed `BeatVibrator-release.apk` and the separate Debug APK to
+ **Releases**, push a version tag pointing to a commit with the workflow:
+
+ ```sh
+ git tag v1.0.0
+ git push origin v1.0.0
+ ```
+
+ The tagged build uses the `android-release` GitHub Actions environment. It
+ expects `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+ `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. If signing or verification
+ fails, the workflow does not publish a Release. A rerun leaves existing assets
+ with the same names unchanged. To rebuild the signed APK for an existing tag
+ without publishing, run
+ `gh workflow run build-apk.yml --ref v1.0.0 -f publish_release=false`.
+
+ Use the same Release key for future updates. A Release APK signed with a
+ different key cannot replace an installed Debug build; uninstalling that build
+ allows a fresh install but clears its local data.
+
  ### Permissions
  
   ```

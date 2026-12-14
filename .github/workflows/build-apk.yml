@@ -2,12 +2,12 @@ name: Build Android APK
 
 on:
   push:
-    branches: [master]
+    branches: ['**']
     tags: ['v*']
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish a signed APK (master or a v* tag)
+        description: Publish a signed APK (branch or v* tag)
         type: boolean
         default: true
 
@@ -15,8 +15,9 @@ permissions:
   contents: read
 
 jobs:
-  prepare-manual-release:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.publish_release
+  prepare-release:
+    if: github.ref_type == 'branch' && github.event.deleted != true && (github.event_name == 'push' || inputs.publish_release)
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     permissions:
@@ -58,9 +59,19 @@ jobs:
           TAGGED_RUN_ID: ${{ steps.dispatch.outputs.run-id }}
           RELEASE_TAG: ${{ steps.dispatch.outputs.tag }}
         run: |
+          lookup_failures=0
           while true; do
-            result=$(gh api "repos/$GH_REPO/actions/runs/$TAGGED_RUN_ID" \
-              --jq 'if .status == "completed" then .conclusion else .status end')
+            if ! result=$(gh api "repos/$GH_REPO/actions/runs/$TAGGED_RUN_ID" \
+              --jq 'if .status == "completed" then .conclusion else .status end' 2>&1); then
+              if [[ "$result" != *'HTTP 404'* ]] || (( lookup_failures >= 6 )); then
+                echo "::error::Cannot query tagged build #$TAGGED_RUN_ID: $result"
+                exit 1
+              fi
+              lookup_failures=$((lookup_failures + 1))
+              sleep 5
+              continue
+            fi
+            lookup_failures=0
             case "$result" in
               success) break ;;
               queued|in_progress|pending|waiting|requested) sleep 15 ;;
@@ -68,8 +79,16 @@ jobs:
             esac
           done
 
-          download_url=$(gh release view "$RELEASE_TAG" --json isDraft,assets --jq \
-            'select(.isDraft | not) | .assets[] | select(.name == "BeatVibrator-release.apk" and .size > 0) | .url')
+          download_url=
+          for attempt in 1 2 3 4 5 6; do
+            if download_url=$(gh release view "$RELEASE_TAG" --json isDraft,assets --jq \
+              'select(.isDraft | not) | .assets[] | select(.name == "BeatVibrator-release.apk" and .size > 0) | .url') \
+              && [[ -n "$download_url" ]]; then
+              break
+            fi
+            download_url=
+            if (( attempt < 6 )); then sleep 5; fi
+          done
           if [[ -z "$download_url" ]]; then
             echo "::error::Release $RELEASE_TAG has no published signed APK."
             exit 1
@@ -78,7 +97,7 @@ jobs:
             "$download_url" "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
 
   build:
-    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/master' || !inputs.publish_release
+    if: github.event.deleted != true
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
@@ -101,7 +120,7 @@ jobs:
           cache: gradle
 
       - name: Build and test
-        run: bash gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest
+        run: bash .github/scripts/build-android.sh --no-daemon :app:assembleDebug :app:testDebugUnitTest
 
       - name: Verify APK signature
         working-directory: app/build/outputs/apk/debug
@@ -151,7 +170,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: bash gradlew --no-daemon --no-configuration-cache --no-build-cache :app:assembleRelease
+        run: bash .github/scripts/build-android.sh --no-daemon --no-configuration-cache --no-build-cache :app:assembleRelease
 
       - name: Verify Release APK signature
         working-directory: app/build/outputs/apk/release

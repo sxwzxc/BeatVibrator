@@ -232,19 +232,21 @@ A step-by-step breakdown of the signal processing path:
 
  ### Download an APK from GitHub Actions
 
- Pushes to `master` upload `BeatVibrator-debug.apk` to **Actions > Artifacts**.
+ Each branch push builds and tests the commit at the tip of that push and
+ publishes a signed `BeatVibrator-release.apk` and a separate Debug APK in
+ **Releases**. A push containing multiple commits publishes the tip commit only.
  No local Android build setup is needed.
 
  To publish manually, go to **Actions > Build Android APK > Run workflow**,
- select `master`, and leave **Publish a signed APK** enabled. The dispatch
- creates `v-build-<run ID>` at the selected commit and starts a second workflow
- run for that tag to build and publish the APKs. The original run waits for
+ select a branch, and leave **Publish a signed APK** enabled. Both a branch
+ push and a manual publication create `v-build-<run ID>` at the selected commit
+ and start a second workflow run for that tag. The original run waits for
  publication and links directly to the signed APK in its summary. Rerunning the
- same dispatch reuses its tag; starting a new dispatch creates a new tag.
+ same run reuses its tag; a new push or manual dispatch gets a new tag.
  Uncheck the option for a Debug build without publishing.
 
- To publish a signed `BeatVibrator-release.apk` and the separate Debug APK to
- **Releases**, push a version tag pointing to a commit with the workflow:
+ To publish under a specific version number, push a `v*` tag pointing to a
+ commit with the workflow:
 
  ```sh
  git tag v1.0.0
@@ -258,6 +260,9 @@ A step-by-step breakdown of the signal processing path:
  with the same names unchanged. To rebuild the signed APK for an existing tag
  without publishing, run
  `gh workflow run build-apk.yml --ref v1.0.0 -f publish_release=false`.
+
+ CI retries Maven Central HTTP 429 responses with a public mirror. Lint,
+ unit tests and APK signature verification still gate publication.
 
  Use the same Release key for future updates. A Release APK signed with a
  different key cannot replace an installed Debug build; uninstalling that build

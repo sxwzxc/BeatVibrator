@@ -1,6 +1,10 @@
 pluginManagement {
     repositories {
-        mavenCentral()
+        mavenCentral {
+            if (System.getenv("BEATVIBRATOR_MAVEN_CENTRAL") == "google-mirror") {
+                url = uri("https://maven-central.storage-download.googleapis.com/maven2")
+            }
+        }
         google {
             content {
                 includeGroupByRegex("com\\.android.*")
@@ -15,7 +19,11 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
-        mavenCentral()
+        mavenCentral {
+            if (System.getenv("BEATVIBRATOR_MAVEN_CENTRAL") == "google-mirror") {
+                url = uri("https://maven-central.storage-download.googleapis.com/maven2")
+            }
+        }
     }
 }
 

@@ -71,7 +71,7 @@ class PostProcessingService @Inject constructor() {
             if (merged.isEmpty()) return@withContext emptyList<VibrationPulse>()
 
             val rmsValues = merged.map { it.rawRms }.sorted()
-            val ceiling = percentile(rmsValues, 0.96f).coerceAtLeast(CANDIDATE_MIN_RMS * 2f)
+            val ceiling = percentile(rmsValues, 0.99f).coerceAtLeast(CANDIDATE_MIN_RMS * 2f)
             val floor = (percentile(rmsValues, 0.08f) * 0.65f).coerceIn(CANDIDATE_MIN_RMS * 0.5f, ceiling * 0.7f)
             val effectiveRangeDb = if (rmsValues.size >= 4) {
                 val measuredSpan = (20f * log10((ceiling / floor).coerceAtLeast(1.2f))).coerceIn(10f, DYNAMIC_RANGE_DB)
@@ -83,15 +83,18 @@ class PostProcessingService @Inject constructor() {
             val pulses = merged.mapIndexed { index, candidate ->
                 // 1. Track-wide perceptual dB loudness (preserves quiet verses vs loud chorus drops)
                 val dbFromCeiling = 20f * log10((candidate.rawRms / ceiling).coerceAtLeast(1e-4f))
-                val globalNorm = ((dbFromCeiling + effectiveRangeDb) / (effectiveRangeDb + 1.2f)).coerceIn(0f, 1f)
+                val globalNorm = ((dbFromCeiling + effectiveRangeDb) / effectiveRangeDb).coerceIn(0f, 1f)
 
-                // 2. Local accent contrast within +-1.5s neighborhood (lets accented beats pop inside quiet sections)
+                // 2. Centered local accent contrast within +-1.5s neighborhood, tapered near extremes
+                //    so steady loud choruses reach full intensity without early clipping.
                 val localAvg = localNeighborhoodRms(merged, index)
-                val accentRatio = (candidate.rawRms / localAvg.coerceAtLeast(1e-4f)).coerceIn(0.45f, 1.9f)
-                val localNorm = ((accentRatio - 0.45f) / 1.45f).coerceIn(0f, 1f)
+                val accentRatio = (candidate.rawRms / localAvg.coerceAtLeast(1e-4f)).coerceIn(0.45f, 2.2f)
+                val accentDb = 20f * log10(accentRatio)
+                val headroomTaper = (1f - abs(2f * globalNorm - 1f)).coerceIn(0.15f, 1f)
+                val accentDelta = (accentDb / 40f).coerceIn(-0.08f, 0.08f) * headroomTaper
 
                 val blended = if (merged.size >= 4) {
-                    (0.78f * globalNorm + 0.22f * localNorm).coerceIn(0f, 1f)
+                    (globalNorm + accentDelta).coerceIn(0f, 1f)
                 } else {
                     globalNorm
                 }

@@ -12,19 +12,19 @@
   [![Haptics](https://img.shields.io/badge/Haptics-LRA_Advanced-important)](#)
 
 
-  **BeatVibrator** is an experimental Android app that transforms an MP3 file into a **synchronized tactile experience**. It analyzes the audio signal, extracts coherent haptic patterns (low frequencies, transients, energy), and uses the **VibratorManager** to trigger vibrations precisely in sync with the music.
+  **BeatVibrator** is an experimental Android app that plays local audio and vibrates on detected bass attacks during playback.
 
   ---
 
   ## 🚀 Features
 
-  -  **MP3 Import** via Storage Access Framework (SAF)
+  -  **Local audio playback**: select an MP3 through the system picker, then pause, resume, or replay it in the app.
   -  **On-device DSP analysis**: FFT, envelope, RMS, transient detection
   -  **Pre-computed** `VibrationPattern` optimized for LRA motors
   -  **Efficient MP3 Decoding**: MP3 → PCM via `MediaExtractor` / `MediaCodec`
   -  **Full DSP Analysis**: Low-pass filter, RMS, FFT, onsets, BPM detection
   -  **Smart Post-processing**: Perceptual compression & merging of haptic pulses
-  -  **Precise Synchronization**: Time-aligned vibration events (LRA)
+  -  **Playback synchronization**: schedules vibration events against the player's current position.
   -  **Modern Architecture**: Clean Architecture with Hilt injection
   -  **Live State Tracking**: `StateFlow` monitoring for each stage
 
@@ -32,11 +32,11 @@
 
    ## 🔄 User Flow
 
-  1. User taps the **FAB** to select an MP3 file.
-  2. Audio is analyzed in the background → generates a `VibrationPattern`.
-  3. User hits **Play**.
-  4. **Music plays**, while **LRA vibrations** are triggered in parallel.
-  5. The UI displays **metadata** and a **responsive visualization**.
+  1. Tap **Choose audio file** and choose a local MP3. The app analyzes its bass attacks before starting playback and vibrating automatically.
+  2. Use the player at the bottom to pause, resume, or replay. It shows the file name and actual elapsed time and duration.
+  3. Pick another file to replace the current track. Playback pauses when the app goes into the background.
+
+  Vibration stops on pause or when leaving the app. A track with no detected hits, a device without a vibrator, or an analysis that fails or times out still plays without vibration. The cover animation is independent of the motor.
 
   ---
 
@@ -211,7 +211,7 @@ A step-by-step breakdown of the signal processing path:
 
   ## 📅 Roadmap (MVP)
   
-  - [ ] MP3 import (SAF)
+  - [x] MP3 import (SAF) and local audio playback
   - [x] MP3 extraction (Mp3-> Raw PCM)
   - [x] RMS + low-pass filter on PCM buffer
   - [x] Post-processing (amplitude mapping, cleanup, quantization)
@@ -263,14 +263,9 @@ A step-by-step breakdown of the signal processing path:
  different key cannot replace an installed Debug build; uninstalling that build
  allows a fresh install but clears its local data.
 
- ### Permissions
- 
-  ```
- <uses-permission android:name="android.permission.VIBRATE" />
- <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
- <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+ ### File Access
 
-  ```
+ Local playback uses the system file picker and accesses only the selected file.
  ---
  ### 🔮 Future Extensions
 

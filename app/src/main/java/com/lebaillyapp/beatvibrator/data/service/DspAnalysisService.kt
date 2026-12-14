@@ -10,6 +10,7 @@ import com.lebaillyapp.beatvibrator.domain.dsp.DspConfig
 import com.lebaillyapp.beatvibrator.domain.dsp.FFT
 import com.lebaillyapp.beatvibrator.domain.dsp.OnsetDetector
 import com.lebaillyapp.beatvibrator.domain.dsp.RmsCalculator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -82,7 +83,7 @@ class DspAnalysisService @Inject constructor(
      * @return Résultat d'analyse contenant RMS, onsets, et spectrogramme
      * @throws Exception si l'analyse échoue
      */
-    suspend fun analyseAudio(decodingResult: DecodingResult): AnalysisResult =
+    suspend fun analyseAudio(decodingResult: DecodingResult, estimateTempo: Boolean = true): AnalysisResult =
         withContext(Dispatchers.Default) {
             _analysisState.value = AnalysisState.Processing("Initialisation", 0f)
 
@@ -119,7 +120,7 @@ class DspAnalysisService @Inject constructor(
                 // Calcul du sampleRate du signal RMS
                 val rmsSampleRateHz = decodingResult.sampleRate.toFloat() / config.rmsHopSize
                 _analysisState.value = AnalysisState.Processing("Détection BPM", 0.7f)
-                val detectedBpm = bpmDetector.estimateBpm(rmsValues, rmsSampleRateHz)
+                val detectedBpm = if (estimateTempo) bpmDetector.estimateBpm(rmsValues, rmsSampleRateHz) else null
 
 
                 // === 4. SPECTROGRAMME FFT ===
@@ -163,6 +164,9 @@ class DspAnalysisService @Inject constructor(
                 _analysisState.value = AnalysisState.Completed(result)
                 result
 
+            } catch (e: CancellationException) {
+                _analysisState.value = AnalysisState.Idle
+                throw e
             } catch (e: Exception) {
                 val errorMsg = "Erreur analyse DSP: ${e.message}"
                 _analysisState.value = AnalysisState.Error(errorMsg)

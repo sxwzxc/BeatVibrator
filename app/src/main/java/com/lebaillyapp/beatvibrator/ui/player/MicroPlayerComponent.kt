@@ -1,14 +1,7 @@
 package com.lebaillyapp.beatvibrator.ui.player
 
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateDp
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,25 +16,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.lebaillyapp.beatvibrator.ui.theme.AlbumFont
-import com.lebaillyapp.beatvibrator.ui.theme.ArtistFont
+import com.lebaillyapp.beatvibrator.R
 import com.lebaillyapp.beatvibrator.ui.theme.MainFont
 
 /**
  * # MicroPlayerComponent
  *
  * Composant micro-player compact affichant :
- * - un bouton play/pause animé,
- * - le temps écoulé,
- * - le titre, album, artiste avec gestion de débordement,
+ * - un bouton play/pause,
+ * - le temps écoulé et la durée,
+ * - le titre du fichier et les états de chargement ou d'erreur,
  * - une barre de progression personnalisée.
  *
  * Les états externes (lecture, progression, temps, actions) sont injectés depuis le parent
@@ -49,8 +41,8 @@ import com.lebaillyapp.beatvibrator.ui.theme.MainFont
  *
  * @param modifier Modificateur Jetpack Compose à appliquer au conteneur principal.
  * @param songTitle Titre de la chanson affiché (par défaut "Unknown Song").
- * @param albumName Nom de l'album (par défaut "Unknown Album").
- * @param artistName Nom de l'artiste (par défaut "Unknown Artist").
+ * @param status Message de chargement ou d'erreur, si présent.
+ * @param playEnabled Indique si le bouton de lecture est disponible.
  * @param isPlaying Indique si la lecture est en cours (état externe).
  * @param currentProgress Fraction de progression (0.0f..1.0f) de la lecture.
  * @param elapsedTimeMillis Temps écoulé en millisecondes depuis le début de la piste.
@@ -58,13 +50,12 @@ import com.lebaillyapp.beatvibrator.ui.theme.MainFont
  * @param onTogglePlayPause Callback déclenché lors de l'appui sur play / pause.
  * @param elevation Élévation de la carte pour l'ombre (par défaut 8.dp).
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun MicroPlayerComponent(
     modifier: Modifier = Modifier,
     songTitle: String = "Unknown Song",
-    albumName: String = "Unknown Album",
-    artistName: String = "Unknown Artist",
+    status: String?,
+    playEnabled: Boolean,
     isPlaying: Boolean, // L'état de lecture/pause est passé en paramètre
     currentProgress: Float, // La progression (0.0f à 1.0f) est passée en paramètre
     elapsedTimeMillis: Long, // Le temps écoulé est passé en paramètre
@@ -73,37 +64,18 @@ fun MicroPlayerComponent(
     elevation: Dp = 8.dp
 ) {
 
-    // Transition pour animer les changements entre play / pause
-    val transition = updateTransition(targetState = isPlaying, label = "PlayPauseTransition")
-
-    val timerFontSizeSp by transition.animateFloat(
-        transitionSpec = { tween(durationMillis = 400, easing = LinearEasing) },
-        label = "TimerFontSize"
-    ) { playing -> if (playing) 32f else 22f }
-
-    val timerWidthDp by transition.animateDp(
-        transitionSpec = { tween(durationMillis = 400, easing = LinearEasing) },
-        label = "TimerWidth"
-    ) { playing -> if (playing) 94.dp else 66.dp}
-
-    val infoAlpha by transition.animateFloat(
-        transitionSpec = { tween(durationMillis = 400, easing = LinearEasing) },
-        label = "InfoAlpha"
-    ) { playing ->if (playing) 0.8f else 1f }
-
-
     //Composition
     Card(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp)
-            .height(80.dp),
-        shape = RoundedCornerShape(52.dp),
+            .heightIn(min = 80.dp),
+        shape = RoundedCornerShape(8.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = elevation)
     ) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .background(
                     Brush.linearGradient(
                         colors = listOf(
@@ -115,92 +87,50 @@ fun MicroPlayerComponent(
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 10.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Utilise le paramètre isPlaying et le callback onTogglePlayPause
                 PlayPauseButton(
                     isPlaying = isPlaying,
+                    enabled = playEnabled,
                     onTogglePlay = onTogglePlayPause,
                     modifier = Modifier.size(60.dp)
                 )
 
-                Spacer(Modifier.width(if (isPlaying) 15.dp else 10.dp))
+                Spacer(Modifier.width(12.dp))
 
                 Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .animateContentSize(),
-                    verticalArrangement = Arrangement.Center
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Utilise elapsedTimeMillis directement
-                        val minutes = (elapsedTimeMillis / 1000 / 60).toInt()
-                        val seconds = (elapsedTimeMillis / 1000 % 60).toInt()
-                        Text(
-                            text = String.format("%02d:%02d", minutes, seconds),
-                            color = Color.White,
-                            fontSize = timerFontSizeSp.sp,
-                            fontFamily = MainFont,
-                            modifier = Modifier
-                                .width(timerWidthDp)
-                                .offset(y = (-10).dp)
-                        )
-                        Spacer(Modifier.width(0.dp))
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .graphicsLayer { alpha = infoAlpha }
-                                .padding(top = 0.dp),
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = songTitle,
-                                color = Color.White,
-                                fontSize = 18.sp,
-                                fontFamily = MainFont,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.basicMarquee()
-                            )
-                            Text(
-                                text = albumName,
-                                color = Color(0xFFC0C0C0),
-                                fontSize = 18.sp,
-                                fontFamily = AlbumFont,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.offset(y = (-6).dp)
-                            )
-                            Text(
-                                text = artistName,
-                                color = Color(0xFFC0C0C0),
-                                fontSize = 12.sp,
-                                fontFamily = ArtistFont,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.offset(y = (-14).dp)
-                            )
-                        }
-                    }
+                    Text(
+                        text = songTitle,
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontFamily = MainFont,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = status ?: stringResource(
+                            R.string.audio_time_range,
+                            formatPlaybackTime(elapsedTimeMillis),
+                            if (totalDurationMillis > 0L) formatPlaybackTime(totalDurationMillis) else "--:--",
+                        ),
+                        color = Color(0xFFD7D6DB),
+                        fontSize = 13.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     // Utilise currentProgress directement
                     CustomProgressBar(
                         progress = currentProgress,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = 20.dp)
-                            .offset(y = (-15).dp),
+                        modifier = Modifier.progressSemantics(currentProgress),
                         height = 2.dp,
                         trackColor = Color(0x7E474656),
-                        progressColor = Color(0xFF706B6B),
+                        progressColor = Color(0xFFC6FF00),
                         cornerRadius = 1.5.dp
                     )
                 }
@@ -220,6 +150,7 @@ fun MicroPlayerComponent(
 @Composable
 fun PlayPauseButton(
     isPlaying: Boolean,
+    enabled: Boolean,
     onTogglePlay: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -252,17 +183,21 @@ fun PlayPauseButton(
     ) {
         IconButton(
             onClick = onTogglePlay,
+            enabled = enabled,
             modifier = Modifier.fillMaxSize()
         ) {
             Icon(
                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (isPlaying) "Pause" else "Play",
-                tint = Color(0xFF3F3E49),
+                contentDescription = stringResource(if (isPlaying) R.string.audio_pause else R.string.audio_play),
+                tint = Color(0xFF3F3E49).copy(alpha = if (enabled) 1f else 0.45f),
                 modifier = Modifier.size(30.dp)
             )
         }
     }
 }
+
+private fun formatPlaybackTime(positionMs: Long): String =
+    String.format("%02d:%02d", (positionMs / 60_000), (positionMs / 1000) % 60)
 
 /**
  * ## CustomProgressBar

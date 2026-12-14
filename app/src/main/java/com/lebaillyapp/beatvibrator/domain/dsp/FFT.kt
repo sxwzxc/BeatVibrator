@@ -24,21 +24,27 @@ class FFT {
     ): List<FloatArray> {
         require(fftSize > 0 && (fftSize and (fftSize - 1)) == 0) { "fftSize doit être une puissance de 2" }
 
+        require(hopSize > 0)
         val spectrogram = mutableListOf<FloatArray>()
         val window = hammingWindow(fftSize)
+        val real = DoubleArray(fftSize)
+        val imag = DoubleArray(fftSize)
+        val levels = Integer.numberOfTrailingZeros(fftSize)
+        val permutation = IntArray(fftSize) { reverseBits(it, levels) }
+        val cosTable = DoubleArray(fftSize / 2) { cos(-2.0 * PI * it / fftSize) }
+        val sinTable = DoubleArray(fftSize / 2) { sin(-2.0 * PI * it / fftSize) }
 
         var pos = 0
         while (pos + fftSize <= samples.size) {
             // Appliquer la fenêtre + copier dans un tableau complexe (réel + imaginaire)
-            val real = DoubleArray(fftSize)
-            val imag = DoubleArray(fftSize) { 0.0 }
+            imag.fill(0.0)
 
             for (i in 0 until fftSize) {
                 real[i] = (samples[pos + i] * window[i]).toDouble()
             }
 
             // Calcul FFT in-place
-            fft(real, imag)
+            fft(real, imag, permutation, cosTable, sinTable)
 
             // Calcul magnitude spectrale (valeurs positives seulement, jusqu'à Nyquist)
             val magnitudes = FloatArray(fftSize / 2 + 1)
@@ -66,14 +72,14 @@ class FFT {
      * Algorithme FFT radix-2 in-place.
      * Modifie les tableaux real et imag pour contenir la transformée.
      */
-    private fun fft(real: DoubleArray, imag: DoubleArray) {
+    private fun fft(real: DoubleArray, imag: DoubleArray, permutation: IntArray, cosTable: DoubleArray, sinTable: DoubleArray) {
         val n = real.size
         val levels = (ln(n.toDouble()) / ln(2.0)).toInt()
         require(1 shl levels == n) { "La taille doit être une puissance de 2" }
 
         // Bit-reverse permutation
         for (i in 0 until n) {
-            val j = reverseBits(i, levels)
+            val j = permutation[i]
             if (j > i) {
                 val tempReal = real[i]
                 val tempImag = imag[i]
@@ -92,9 +98,8 @@ class FFT {
             for (i in 0 until n step size) {
                 for (j in 0 until halfSize) {
                     val k = j * tableStep
-                    val angle = -2.0 * PI * k / n
-                    val cos = cos(angle)
-                    val sin = sin(angle)
+                    val cos = cosTable[k]
+                    val sin = sinTable[k]
 
                     val tReal = cos * real[i + j + halfSize] - sin * imag[i + j + halfSize]
                     val tImag = sin * real[i + j + halfSize] + cos * imag[i + j + halfSize]

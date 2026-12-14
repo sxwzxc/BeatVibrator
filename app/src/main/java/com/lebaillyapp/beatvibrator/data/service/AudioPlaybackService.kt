@@ -18,7 +18,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * Représente l'état simplifié du player audio.
@@ -58,7 +57,7 @@ sealed interface PlayerState {
  * - Exposer l'état du player ([PlayerState]), la position et la durée actuelle.
  * - Gérer la libération des ressources explicitement via [release].
  * - Suivre et rapporter les erreurs rencontrées pendant la lecture.
- * - Gérer automatiquement la libération à la fin du fichier pour éviter les fuites.
+ * - Conserver le fichier à la fin de la lecture pour permettre sa réécoute.
  *
  * ### Notes :
  * - Le cycle de vie du player est géré manuellement : il faut appeler [release]
@@ -69,7 +68,6 @@ sealed interface PlayerState {
  *
  * @property context Contexte application injecté via Hilt, utilisé pour instancier ExoPlayer.
  */
-@Singleton
 class AudioPlaybackService @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
@@ -92,6 +90,12 @@ class AudioPlaybackService @Inject constructor(
     private val _durationMs = MutableStateFlow(0L)
     val durationMs: StateFlow<Long> = _durationMs.asStateFlow()
 
+    private val _positionDiscontinuity = MutableStateFlow(0L)
+    val positionDiscontinuity = _positionDiscontinuity.asStateFlow()
+
+    @MainThread
+    fun positionWhilePlaying(): Long? = player?.takeIf { it.isPlaying }?.currentPosition
+
     /** Job coroutine pour la mise à jour périodique de la position pendant la lecture. */
     private var positionJob: Job? = null
 
@@ -109,8 +113,7 @@ class AudioPlaybackService @Inject constructor(
      */
     @OptIn(UnstableApi::class)
     @MainThread
-    fun play(uri: Uri)
-    {
+    fun play(uri: Uri, autoPlay: Boolean = true) {
         val currentPlayer = player ?: ExoPlayer.Builder(context).build().apply {
             setAudioAttributes(
                 AudioAttributes.Builder()
@@ -119,34 +122,21 @@ class AudioPlaybackService @Inject constructor(
                     .build(),
                 true
             )
+            setHandleAudioBecomingNoisy(true)
             addListener(playerListener)
             player = this
         }
 
+        _currentPositionMs.value = 0L
+        _durationMs.value = 0L
         _playerState.value = PlayerState.Preparing
 
         val mediaSource = buildMediaSource(uri)
 
         currentPlayer.apply {
+            playWhenReady = autoPlay
             setMediaSource(mediaSource)
             prepare()
-            playWhenReady = true
-        }
-
-        // Lance une coroutine qui met à jour régulièrement la position et durée
-        positionJob?.cancel()
-        positionJob = scope.launch {
-            try {
-                while (isActive && player?.isPlaying == true) {
-                    player?.let { p ->
-                        _currentPositionMs.value = p.currentPosition
-                        _durationMs.value = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L
-                    }
-                    delay(200)
-                }
-            } catch (e: Exception) {
-                // La coroutine se termine proprement en cas d'erreur
-            }
         }
     }
 
@@ -158,10 +148,7 @@ class AudioPlaybackService @Inject constructor(
     @MainThread
     fun pause() {
         player?.let { p ->
-            if (p.isPlaying) {
-                p.playWhenReady = false
-                _playerState.value = PlayerState.Paused
-            }
+            p.pause()
         }
     }
 
@@ -173,9 +160,11 @@ class AudioPlaybackService @Inject constructor(
     @MainThread
     fun resume() {
         player?.let { p ->
-            if (!p.isPlaying && p.playbackState == Player.STATE_READY) {
-                p.playWhenReady = true
+            when (p.playbackState) {
+                Player.STATE_ENDED -> p.seekToDefaultPosition()
+                Player.STATE_IDLE -> p.prepare()
             }
+            p.play()
         }
     }
 
@@ -211,13 +200,12 @@ class AudioPlaybackService @Inject constructor(
      * Cette méthode doit être appelée impérativement lors de la destruction
      * du ViewModel ou de l'application pour éviter les fuites mémoire.
      *
-     * Annule aussi la mise à jour périodique de la position, le scope des coroutines
-     * et remet tous les flows à leur état initial.
+     * Annule la mise à jour périodique et remet les flows à leur état initial.
      */
     @MainThread
     fun release() {
-        scope.cancel()
         positionJob?.cancel()
+        positionJob = null
         player?.run {
             removeListener(playerListener)
             release()
@@ -227,13 +215,6 @@ class AudioPlaybackService @Inject constructor(
         _currentPositionMs.value = 0L
         _durationMs.value = 0L
     }
-
-    /**
-     * Vérifie si le player est prêt pour la lecture.
-     *
-     * @return true si le player est dans l'état STATE_READY, false sinon.
-     */
-    private fun isPlayerReady(): Boolean = player?.playbackState == Player.STATE_READY
 
     /**
      * Construit un [MediaSource] pour Media3 ExoPlayer à partir d'un [Uri] local.
@@ -258,6 +239,11 @@ class AudioPlaybackService @Inject constructor(
      */
     private val playerListener = object : Player.Listener {
 
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            _currentPositionMs.value = newPosition.positionMs
+            _positionDiscontinuity.value++
+        }
+
         override fun onPlaybackStateChanged(state: Int) {
             when (state) {
                 Player.STATE_BUFFERING -> _playerState.value = PlayerState.Preparing
@@ -265,7 +251,7 @@ class AudioPlaybackService @Inject constructor(
                     // Mettre à jour la durée dès que possible
                     _durationMs.value = player?.duration?.takeIf { it != C.TIME_UNSET } ?: 0L
 
-                    if (player?.playWhenReady == true) {
+                    if (player?.isPlaying == true) {
                         _playerState.value = PlayerState.Playing
                     } else {
                         _playerState.value = PlayerState.Paused
@@ -273,11 +259,32 @@ class AudioPlaybackService @Inject constructor(
                 }
                 Player.STATE_ENDED -> {
                     _playerState.value = PlayerState.Stopped
-                    // Libération automatique à la fin du fichier pour éviter fuites mémoire
-                    release()
                 }
                 Player.STATE_IDLE -> {
-                    _playerState.value = PlayerState.Idle
+                    if (_playerState.value !is PlayerState.Error) {
+                        _playerState.value = PlayerState.Idle
+                    }
+                }
+            }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            positionJob?.cancel()
+            val currentPlayer = player ?: return
+            _currentPositionMs.value = currentPlayer.currentPosition
+            if (!isPlaying) {
+                if (currentPlayer.playbackState == Player.STATE_READY) {
+                    _playerState.value = PlayerState.Paused
+                }
+                return
+            }
+
+            _playerState.value = PlayerState.Playing
+            positionJob = scope.launch {
+                while (isActive && currentPlayer.isPlaying) {
+                    _currentPositionMs.value = currentPlayer.currentPosition
+                    _durationMs.value = currentPlayer.duration.coerceAtLeast(0L)
+                    delay(200L)
                 }
             }
         }

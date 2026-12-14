@@ -4,6 +4,7 @@ import androidx.annotation.RawRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -80,14 +81,13 @@ fun PulseVisualizer(
     }
 
     // Start pulsation simulation once the composable has a size.
-    LaunchedEffect(composableSize) {
+    DisposableEffect(composableSize, pulseVisualizerViewModel) {
         if (composableSize.width > 0f && composableSize.height > 0f) { // Utiliser 0f pour comparer des Floats
             val centerX = composableSize.width / 2f
             val centerY = composableSize.height / 2f
             pulseVisualizerViewModel.startPulsationSimulation(Offset(centerX, centerY))
-        } else {
-            pulseVisualizerViewModel.stopPulsationSimulation()
         }
+        onDispose { pulseVisualizerViewModel.stopPulsationSimulation() }
     }
 
     // Get current shader uniforms from ViewModel.

@@ -1,6 +1,7 @@
 package com.lebaillyapp.beatvibrator.data.service
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -8,7 +9,10 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import com.lebaillyapp.beatvibrator.domain.audioProcess.DecodingResult
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,7 +39,7 @@ import javax.inject.Singleton
 @Singleton
 @OptIn(UnstableApi::class)
 class AudioProcessorService @Inject constructor(
-    private val context: Context
+    @ApplicationContext private val context: Context
 ) {
 
     companion object {
@@ -58,7 +62,16 @@ class AudioProcessorService @Inject constructor(
 
     // === DÉCODAGE PRINCIPAL ===
 
-    suspend fun decodeAudioFile(fileUri: Uri): DecodingResult = withContext(Dispatchers.IO) {
+    suspend fun decodeAudioFile(fileUri: Uri): DecodingResult = decode(fileUri, null)
+
+    internal suspend fun scanAudioFile(fileUri: Uri, consume: suspend (FloatArray, Int) -> Unit) {
+        decode(fileUri, consume)
+    }
+
+    private suspend fun decode(
+        fileUri: Uri,
+        consume: (suspend (FloatArray, Int) -> Unit)?,
+    ): DecodingResult = withContext(Dispatchers.IO) {
         _decodingState.value = DecodingState.Processing(0f)
 
         var mediaExtractor: MediaExtractor? = null
@@ -66,9 +79,8 @@ class AudioProcessorService @Inject constructor(
 
         try {
             // === 1. Initialisation MediaExtractor ===
-            mediaExtractor = MediaExtractor().apply {
-                setDataSource(context, fileUri, null)
-            }
+            mediaExtractor = MediaExtractor()
+            mediaExtractor.setDataSource(context, fileUri, null)
 
             val audioTrackIndex = findAudioTrack(mediaExtractor)
             if (audioTrackIndex < 0) {
@@ -86,14 +98,13 @@ class AudioProcessorService @Inject constructor(
                 throw IllegalArgumentException("Format audio non supporté: $mimeType")
             }
 
-            mediaCodec = MediaCodec.createDecoderByType(mimeType).apply {
-                configure(format, null, null, 0)
-                start()
-            }
+            mediaCodec = MediaCodec.createDecoderByType(mimeType)
+            mediaCodec.configure(format, null, null, 0)
+            mediaCodec.start()
 
             // === 3. Métadonnées audio avec validation ===
-            val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            val channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
                 format.getLong(MediaFormat.KEY_DURATION)
             } else {
@@ -115,6 +126,7 @@ class AudioProcessorService @Inject constructor(
             val bufferInfo = MediaCodec.BufferInfo()
 
             while (!isOutputComplete) {
+                ensureActive()
                 // --- Entrée : lire MP3 brut et alimenter MediaCodec ---
                 if (!isInputComplete) {
                     val inIndex = mediaCodec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
@@ -150,23 +162,34 @@ class AudioProcessorService @Inject constructor(
                 when {
                     outIndex >= 0 -> {
                         val outputBuffer = mediaCodec.getOutputBuffer(outIndex)
-                        if (outputBuffer != null && bufferInfo.size > 0) {
-                            val pcmSamples = extractPcmSamples(outputBuffer, bufferInfo, channelCount)
-                            if (pcmSamples.isNotEmpty()) {
-                                allSamples.add(pcmSamples)
-                                totalSamples += pcmSamples.size
-                            }
-                        }
+                        val pcm = if (outputBuffer != null && bufferInfo.size > 0) {
+                            extractPcmSamples(outputBuffer, bufferInfo, channelCount)
+                        } else null
                         mediaCodec.releaseOutputBuffer(outIndex, false)
+
+                        if (pcm != null && pcm.isNotEmpty()) {
+                            totalSamples += pcm.size
+                            if (consume != null) consume(pcm, sampleRate) else allSamples.add(pcm)
+                        }
 
                         if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                             isOutputComplete = true
                         }
                     }
                     outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        // Format change - usually safe to ignore for audio
                         val newFormat = mediaCodec.outputFormat
-                        // Log.d("AudioProcessor", "Output format changed: $newFormat")
+                        val outputRate = newFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        val outputChannels = newFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        require(outputRate > 0 && outputChannels > 0)
+                        require(totalSamples == 0L || (sampleRate == outputRate && channelCount == outputChannels)) {
+                            "PCM format changed after decoding started"
+                        }
+                        require(!newFormat.containsKey(MediaFormat.KEY_PCM_ENCODING) ||
+                            newFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_16BIT) {
+                            "Unsupported PCM format for audio analysis"
+                        }
+                        sampleRate = outputRate
+                        channelCount = outputChannels
                     }
                     outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                         // Normal - just continue
@@ -178,7 +201,7 @@ class AudioProcessorService @Inject constructor(
             }
 
             // === 5. Validation et construction du résultat ===
-            if (allSamples.isEmpty()) {
+            if (totalSamples == 0L) {
                 throw IllegalStateException("Aucun échantillon audio décodé")
             }
 
@@ -191,9 +214,12 @@ class AudioProcessorService @Inject constructor(
                 originalDurationUs = durationUs
             )
 
-            _decodingState.value = DecodingState.Completed(result)
+            _decodingState.value = if (consume == null) DecodingState.Completed(result) else DecodingState.Idle
             result
 
+        } catch (e: CancellationException) {
+            _decodingState.value = DecodingState.Idle
+            throw e
         } catch (e: Exception) {
             val errorMsg = "Erreur décodage audio: ${e.message}"
             _decodingState.value = DecodingState.Error(errorMsg)
@@ -207,10 +233,10 @@ class AudioProcessorService @Inject constructor(
             }
             try {
                 mediaCodec?.release()
-                mediaExtractor?.release()
             } catch (e: Exception) {
                 // Ignore cleanup errors
             }
+            mediaExtractor?.release()
         }
     }
 

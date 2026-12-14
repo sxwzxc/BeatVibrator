@@ -1,39 +1,32 @@
 package com.lebaillyapp.beatvibrator
 
 import android.app.Activity
-import android.content.Intent
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.RequiresApi
+import androidx.activity.viewModels
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,18 +36,23 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
-import androidx.core.content.PermissionChecker
-import com.lebaillyapp.beatvibrator.ui.player.MicroPlayerComponent
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
+import com.lebaillyapp.beatvibrator.data.service.PlayerState
+import com.lebaillyapp.beatvibrator.ui.player.PlaybackPanel
+import com.lebaillyapp.beatvibrator.ui.player.PlaybackViewModel
 import com.lebaillyapp.beatvibrator.ui.pullToLoad.PullToLoadScreen
 import com.lebaillyapp.beatvibrator.ui.theme.BeatVibratorTheme
 import com.lebaillyapp.beatvibrator.ui.visualizer.PulseVisualizer
 import com.lebaillyapp.beatvibrator.ui.visualizer.customShape.BulgedRoundedRectangleShape
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.launch
 
 /**
  * Point d'entrée principal de l'application. Cette activité gère la configuration de l'interface
@@ -67,46 +65,14 @@ import dagger.hilt.android.AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     private lateinit var pickAudioLauncher: ActivityResultLauncher<Array<String>>
-    private lateinit var permissionLauncher: ActivityResultLauncher<String>
-    private var pendingOpenPicker = false
+    private val playback: PlaybackViewModel by viewModels()
 
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Initialise le launcher SAF pour choisir un fichier audio
-        pickAudioLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-            uri?.let {
-                try {
-                    contentResolver.takePersistableUriPermission(
-                        it,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                } catch (e: SecurityException) {
-                    Log.w("MainActivity", "Impossible de prendre permission persistante", e)
-                }
-                Log.d("MainActivity", "Musique sélectionnée : $it")
-                Toast.makeText(this, "Musique choisie : $it", Toast.LENGTH_SHORT).show()
-            } ?: run {
-                Toast.makeText(this, "Sélection annulée", Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        // Launcher pour demander la permission runtime adaptée SAF
-        permissionLauncher = registerForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { granted ->
-            if (granted) {
-                if (pendingOpenPicker) {
-                    pendingOpenPicker = false
-                    launchAudioPicker()
-                }
-            } else {
-                Toast.makeText(
-                    this,
-                    "Permission refusée. Impossible de sélectionner une musique.",
-                    Toast.LENGTH_LONG
-                ).show()
+        pickAudioLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                lifecycleScope.launch { lifecycle.withResumed { playback.openTrack(uri) } }
             }
         }
 
@@ -127,22 +93,21 @@ class MainActivity : ComponentActivity() {
                 val pullThreshold = 650f
                 val progress = (pullOffset / pullThreshold).coerceIn(0f, 1f)
                 val backgroundColor = lerp(startColor, endColor, progress)
+                val playerState by playback.playerState.collectAsState()
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(backgroundColor)
-                ) {
-                    PullToLoadScreen(
-                        onOffsetChanged = { offset -> pullOffset = offset },
-                        onActionTriggered = {
-                            if (hasAudioPermission()) {
-                                launchAudioPicker()
-                            } else {
-                                pendingOpenPicker = true
-                                requestAudioPermission()
-                            }
+                Scaffold(
+                    modifier = Modifier.background(backgroundColor),
+                    containerColor = Color.Transparent,
+                    bottomBar = {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            PlayerControls(playback = playback, onChooseAudio = ::launchAudioPicker)
                         }
+                    },
+                ) { insets ->
+                    PullToLoadScreen(
+                        modifier = Modifier.padding(insets).fillMaxSize(),
+                        onOffsetChanged = { offset -> pullOffset = offset },
+                        onActionTriggered = ::launchAudioPicker
                     ) {
                         Card(
                             modifier = Modifier.fillMaxSize(),
@@ -155,50 +120,32 @@ class MainActivity : ComponentActivity() {
                             colors = CardDefaults.cardColors(containerColor = Color(0xFFBABABA)),
                             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                         ) {
-                            Scaffold(
-                                modifier = Modifier.fillMaxSize(),
-                                containerColor = Color.Transparent
-                            ) { innerPadding ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(innerPadding),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    PulseVisualizerScreen()
+                            BoxWithConstraints(
+                                modifier = Modifier.fillMaxSize().padding(16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val coverSize = minOf(310.dp, maxWidth, maxHeight)
+                                if (coverSize > 0.dp) {
+                                    PulseVisualizerScreen(
+                                        modifier = Modifier.size(coverSize),
+                                        showPulses = playerState == PlayerState.Playing,
+                                    )
                                 }
                             }
                         }
                     }
-                    PlayerControls(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 20.dp)
-                    )
                 }
             }
         }
     }
-
-
-
-
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     @Composable
-    fun PulseVisualizerScreen() {
+    private fun PulseVisualizerScreen(modifier: Modifier, showPulses: Boolean) {
         val context = LocalContext.current
 
-        // 1. Chargez une ImageBitmap à utiliser comme fond
-        // Placez une image dans res/drawable (par exemple, 'background_image.jpg')
         val backgroundImageBitmap: ImageBitmap = remember {
             BitmapFactory.decodeResource(context.resources, R.drawable.cover_example_2).asImageBitmap()
         }
 
-        // 2. Passez l'ImageBitmap et l'ID du shader à votre composable PulseVisualizer
-        // Nous enveloppons maintenant le PulseVisualizer dans une Card
-
-        // Définissez la forme custom
         val customBulgedShape = remember {
             BulgedRoundedRectangleShape(
                 cornerRadius = 25.dp,
@@ -208,51 +155,31 @@ class MainActivity : ComponentActivity() {
 
 
         Card(
-            modifier = Modifier
-                .width(310.dp)
-                .height(310.dp),
+            modifier = modifier,
             shape = customBulgedShape,
             colors = CardDefaults.cardColors(containerColor = Color(0xFFBABABA)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp) // Élévation pour la Card du visualiseur
+            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
         ) {
-            Box(modifier = Modifier.fillMaxSize()) { // Le Box existant pour le fillMaxSize du PulseVisualizer
+            if (showPulses && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 PulseVisualizer(
                     modifier = Modifier.fillMaxSize(),
                     bitmap = backgroundImageBitmap,
-                    shaderResId = R.raw.pulse_visualizer, //   fichier AGSL
-                    shape = customBulgedShape
+                    shaderResId = R.raw.pulse_visualizer,
+                    shape = customBulgedShape,
+                )
+            } else {
+                Image(
+                    bitmap = backgroundImageBitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
         }
     }
-
-
-
-
-
-
-
-
-    private fun hasAudioPermission(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                this,
-                android.Manifest.permission.READ_MEDIA_AUDIO
-            ) == PermissionChecker.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(
-                this,
-                android.Manifest.permission.READ_EXTERNAL_STORAGE
-            ) == PermissionChecker.PERMISSION_GRANTED
-        }
-    }
-
-    private fun requestAudioPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permissionLauncher.launch(android.Manifest.permission.READ_MEDIA_AUDIO)
-        } else {
-            permissionLauncher.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
+    override fun onStop() {
+        if (!isChangingConfigurations) playback.pause()
+        super.onStop()
     }
 
     private fun launchAudioPicker() {
@@ -260,43 +187,26 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/**
- * Gère l'état et l'affichage du composant de lecteur de musique.
- * Simule la lecture et l'avancement d'une chanson.
- *
- * @param modifier Le [Modifier] à appliquer au composant.
- */
 @Composable
-fun PlayerControls(modifier: Modifier = Modifier) {
-    var isPlaying by remember { mutableStateOf(false) }
-    var currentProgress by remember { mutableFloatStateOf(0.0f) }
-    var elapsedTimeMillis by remember { mutableLongStateOf(0L) }
-    val totalDurationMillis = 150000L
+private fun PlayerControls(
+    playback: PlaybackViewModel,
+    onChooseAudio: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by playback.playerState.collectAsState()
+    val title by playback.trackName.collectAsState()
+    val position by playback.positionMs.collectAsState()
+    val duration by playback.durationMs.collectAsState()
 
-    LaunchedEffect(isPlaying) {
-        if (isPlaying) {
-            while (elapsedTimeMillis < totalDurationMillis) {
-                kotlinx.coroutines.delay(1000L)
-                elapsedTimeMillis += 1000L
-                currentProgress = (elapsedTimeMillis.toFloat() / totalDurationMillis).coerceAtMost(1f)
-            }
-            isPlaying = false
-            elapsedTimeMillis = 0L
-            currentProgress = 0f
-        }
-    }
-
-    MicroPlayerComponent(
-        modifier = modifier.padding(26.dp),
-        songTitle = "Beautiful Things",
-        albumName = "FireWork and Rollerblades",
-        artistName = "Benson Boone",
-        isPlaying = isPlaying,
-        currentProgress = currentProgress,
-        elapsedTimeMillis = elapsedTimeMillis,
-        totalDurationMillis = totalDurationMillis,
-        onTogglePlayPause = { isPlaying = !isPlaying },
-        elevation = 8.dp
+    PlaybackPanel(
+        modifier = modifier,
+        title = title ?: stringResource(R.string.no_audio_selected),
+        selected = title != null,
+        state = state,
+        position = position,
+        duration = duration,
+        onChooseAudio = onChooseAudio,
+        onTogglePlayPause = playback::togglePlayPause,
     )
 }
 

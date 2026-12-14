@@ -94,6 +94,7 @@ class PulseVisualizerViewModel : ViewModel() {
     fun stopPulsationSimulation() {
         simulationJob?.cancel()
         simulationJob = null
+        _waves.value = emptyList()
     }
 
     /**

@@ -1,3 +1,11 @@
 <resources>
     <string name="app_name">BeatVibrator</string>
+    <string name="choose_audio">Choose audio file</string>
+    <string name="no_audio_selected">No audio selected</string>
+    <string name="selected_audio">Selected audio</string>
+    <string name="audio_loading">Loading audio</string>
+    <string name="audio_playback_error">Unable to play this file</string>
+    <string name="audio_play">Play</string>
+    <string name="audio_pause">Pause</string>
+    <string name="audio_time_range">%1$s / %2$s</string>
 </resources>

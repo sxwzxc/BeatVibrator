@@ -93,6 +93,9 @@ class AudioPlaybackService @Inject constructor(
     private val _positionDiscontinuity = MutableStateFlow(0L)
     val positionDiscontinuity = _positionDiscontinuity.asStateFlow()
 
+    private val _transportPlaying = MutableStateFlow(false)
+    val transportPlaying = _transportPlaying.asStateFlow()
+
     @MainThread
     fun positionWhilePlaying(): Long? = player?.takeIf { it.isPlaying }?.currentPosition
 
@@ -211,6 +214,7 @@ class AudioPlaybackService @Inject constructor(
             release()
         }
         player = null
+        _transportPlaying.value = false
         _playerState.value = PlayerState.Idle
         _currentPositionMs.value = 0L
         _durationMs.value = 0L
@@ -269,6 +273,7 @@ class AudioPlaybackService @Inject constructor(
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _transportPlaying.value = isPlaying
             positionJob?.cancel()
             val currentPlayer = player ?: return
             _currentPositionMs.value = currentPlayer.currentPosition

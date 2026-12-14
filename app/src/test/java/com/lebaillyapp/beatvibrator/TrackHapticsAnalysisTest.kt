@@ -1,6 +1,7 @@
 package com.lebaillyapp.beatvibrator
 
 import com.lebaillyapp.beatvibrator.data.service.DspAnalysisService
+import com.lebaillyapp.beatvibrator.data.service.HAPTIC_CANDIDATE_THRESHOLD
 import com.lebaillyapp.beatvibrator.data.service.PostProcessingService
 import com.lebaillyapp.beatvibrator.data.service.weightedOnsets
 import com.lebaillyapp.beatvibrator.domain.audioProcess.DecodingResult
@@ -21,7 +22,7 @@ import kotlin.math.sin
 
 class TrackHapticsAnalysisTest {
     private val sampleRate = 16_000
-    private val config = DspConfig(onsetThreshold = 0.12f)
+    private val config = DspConfig(onsetThreshold = HAPTIC_CANDIDATE_THRESHOLD)
     private val dsp = DspAnalysisService(
         ButterworthFilter(config.lowPassCutoff), RmsCalculator(), OnsetDetector(), FFT(), BpmDetector(), config,
     )
@@ -34,7 +35,7 @@ class TrackHapticsAnalysisTest {
             val start = (time * sampleRate / 1000).toInt()
             repeat(sampleRate * 11 / 100) { i ->
                 val t = i.toDouble() / sampleRate
-                pcm[start + i] = (0.9 * sin(2 * PI * 80 * t) * exp(-18 * t)).toFloat()
+                pcm[start + i] = (0.072 * sin(2 * PI * 80 * t) * exp(-18 * t)).toFloat()
             }
         }
         val analysis = dsp.analyseAudio(decode(pcm), estimateTempo = false)

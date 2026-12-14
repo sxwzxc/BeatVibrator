@@ -27,7 +27,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +49,7 @@ import androidx.lifecycle.withResumed
 import com.lebaillyapp.beatvibrator.data.service.PlayerState
 import com.lebaillyapp.beatvibrator.ui.player.PlaybackPanel
 import com.lebaillyapp.beatvibrator.ui.player.PlaybackViewModel
+import com.lebaillyapp.beatvibrator.ui.player.VibrationSettingsDialog
 import com.lebaillyapp.beatvibrator.ui.pullToLoad.PullToLoadScreen
 import com.lebaillyapp.beatvibrator.ui.theme.BeatVibratorTheme
 import com.lebaillyapp.beatvibrator.ui.visualizer.PulseVisualizer
@@ -177,7 +180,13 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    override fun onStart() {
+        super.onStart()
+        playback.setForeground(true)
+    }
+
     override fun onStop() {
+        playback.setForeground(false)
         if (!isChangingConfigurations) playback.pause()
         super.onStop()
     }
@@ -197,6 +206,7 @@ private fun PlayerControls(
     val title by playback.trackName.collectAsState()
     val position by playback.positionMs.collectAsState()
     val duration by playback.durationMs.collectAsState()
+    var showVibrationSettings by rememberSaveable { mutableStateOf(false) }
 
     PlaybackPanel(
         modifier = modifier,
@@ -207,7 +217,22 @@ private fun PlayerControls(
         duration = duration,
         onChooseAudio = onChooseAudio,
         onTogglePlayPause = playback::togglePlayPause,
+        onOpenVibrationSettings = { showVibrationSettings = true },
     )
+
+    if (showVibrationSettings) {
+        val profile by playback.vibration.collectAsState()
+        val beats by playback.detectedBeats.collectAsState()
+        VibrationSettingsDialog(
+            profile = profile,
+            supported = playback.hasMotor,
+            adjustableStrength = playback.adjustableStrength,
+            analyzedBeats = beats.takeIf { title != null && state != PlayerState.Preparing },
+            onChange = playback::changeVibration,
+            onPreview = playback::testMotor,
+            onClose = { showVibrationSettings = false },
+        )
+    }
 }
 
 /**

@@ -8,4 +8,21 @@
     <string name="audio_play">Play</string>
     <string name="audio_pause">Pause</string>
     <string name="audio_time_range">%1$s / %2$s</string>
+    <string name="vibration_settings">Vibration settings</string>
+    <string name="vibration_enabled">Vibrate with music</string>
+    <string name="vibration_strength">Strength</string>
+    <string name="vibration_sensitivity">Sensitivity</string>
+    <string name="vibration_length">Pulse length</string>
+    <string name="vibration_timing">Sync offset</string>
+    <string name="vibration_audio_delay">Audio delay</string>
+    <string name="vibration_preview">Test vibration</string>
+    <string name="vibration_reset">Reset</string>
+    <string name="vibration_done">Done</string>
+    <string name="vibration_unavailable">No vibrator detected</string>
+    <string name="vibration_fixed_strength">Fixed-strength vibrator</string>
+    <string name="vibration_no_beats">No vibration beats detected</string>
+    <string name="vibration_beats">Detected beats: %1$d</string>
+    <string name="vibration_ms">%1$+d ms</string>
+    <string name="vibration_audio_delay_ms">%1$d ms</string>
+    <string name="vibration_percent">%1$d%%</string>
 </resources>

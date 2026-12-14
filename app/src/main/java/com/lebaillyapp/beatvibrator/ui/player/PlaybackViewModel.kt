@@ -12,6 +12,7 @@ import com.lebaillyapp.beatvibrator.data.service.PlayerState
 import com.lebaillyapp.beatvibrator.data.service.TrackHapticsAnalyzer
 import com.lebaillyapp.beatvibrator.data.service.TrackVibrator
 import com.lebaillyapp.beatvibrator.domain.VibrationPulse
+import com.lebaillyapp.beatvibrator.domain.VibrationProfile
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -48,15 +50,39 @@ class PlaybackViewModel @Inject constructor(
     private var preparation: Job? = null
     private var autoPlay = false
     private val timeline = MutableStateFlow<List<VibrationPulse>>(emptyList())
+    private val inForeground = MutableStateFlow(false)
+    private val vibrationPreferences = context.getSharedPreferences("vibration", Context.MODE_PRIVATE)
+    private val _vibration = MutableStateFlow(VibrationProfile.restore(vibrationPreferences.getString("profile", null)))
+    internal val vibration = _vibration.asStateFlow()
+    internal val hasMotor = vibrator.available
+    internal val adjustableStrength = vibrator.canAdjustStrength
+    internal val detectedBeats = timeline.map { it.size }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    internal fun changeVibration(profile: VibrationProfile) {
+        if (profile == _vibration.value) return
+        _vibration.value = profile
+        vibrationPreferences.edit().putString("profile", profile.serialize()).apply()
+        if (!profile.enabled) vibrator.cancel()
+    }
+
+    internal fun testMotor() {
+        if (inForeground.value) vibrator.preview(_vibration.value)
+    }
 
     init {
         viewModelScope.launch {
-            combine(timeline, playback.playerState, playback.positionDiscontinuity) { pulses, state, _ ->
-                if (state == PlayerState.Playing) pulses else emptyList()
-            }.collectLatest { pulses ->
-                if (pulses.isNotEmpty()) vibrator.follow(pulses, playback::positionWhilePlaying)
+            combine(timeline, _vibration, playback.transportPlaying, inForeground, playback.positionDiscontinuity) {
+                pulses, profile, playing, foreground, _ ->
+                if (playing && foreground && profile.enabled && pulses.isNotEmpty()) pulses to profile else null
+            }.collectLatest { active ->
+                if (active != null) vibrator.follow(active.first, active.second, playback::positionWhilePlaying)
             }
         }
+    }
+
+    fun setForeground(value: Boolean) {
+        inForeground.value = value
+        if (!value) vibrator.cancel()
     }
 
     fun openTrack(uri: Uri) {

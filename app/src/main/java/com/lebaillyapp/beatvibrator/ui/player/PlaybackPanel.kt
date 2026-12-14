@@ -2,15 +2,19 @@ package com.lebaillyapp.beatvibrator.ui.player
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,6 +34,7 @@ internal fun PlaybackPanel(
     duration: Long,
     onChooseAudio: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onOpenVibrationSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val status = when (state) {
@@ -44,13 +49,18 @@ internal fun PlaybackPanel(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        FilledTonalButton(
-            onClick = onChooseAudio,
-            modifier = Modifier.heightIn(min = 48.dp),
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Rounded.FolderOpen, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.choose_audio))
+            FilledTonalButton(onClick = onChooseAudio, modifier = Modifier.heightIn(min = 48.dp).weight(1f, fill = false)) {
+                Icon(Icons.Rounded.FolderOpen, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.choose_audio))
+            }
+            FilledTonalIconButton(onClick = onOpenVibrationSettings, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Rounded.Vibration, contentDescription = stringResource(R.string.vibration_settings))
+            }
         }
 
         MicroPlayerComponent(

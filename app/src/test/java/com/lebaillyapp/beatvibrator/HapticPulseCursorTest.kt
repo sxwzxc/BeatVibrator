@@ -10,6 +10,22 @@ class HapticPulseCursorTest {
     private val pulses = listOf(100L, 250L, 400L).map { VibrationPulse(it, 0.75f, 80L) }
 
     @Test
+    fun slightlyLateFirstClockTickStillPlaysTheOpeningBeat() {
+        val first = VibrationPulse(0L, 1f, 80L)
+        val cursor = HapticPulseCursor(listOf(first, pulses[0]), 18L, allowOpeningBeat = true)
+
+        assertEquals(first.copy(durationMs = 62L), cursor.advance(18L))
+        assertNull(cursor.advance(25L))
+    }
+
+    @Test
+    fun firstReadingAtMidTrackDoesNotPickUpOldBeats() {
+        val cursor = HapticPulseCursor(pulses, 270L, allowOpeningBeat = true)
+        assertNull(cursor.advance(270L))
+        assertEquals(400L, cursor.nextTimeMs)
+    }
+
+    @Test
     fun emitsAtOrAfterAHitOnlyOnce() {
         val cursor = HapticPulseCursor(pulses, 0L)
         assertNull(cursor.advance(99L))

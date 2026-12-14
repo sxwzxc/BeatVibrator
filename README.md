@@ -38,6 +38,15 @@
 
   Vibration stops on pause or when leaving the app. A track with no detected hits, a device without a vibrator, or an analysis that fails or times out still plays without vibration. The cover animation is independent of the motor.
 
+  Open **Vibration settings** beside the file picker to adjust strength,
+  sensitivity, pulse length, audio delay, and sync offset during playback.
+  **Audio delay** (0-500 ms, default 120 ms) delays the vibration relative to the
+  player's clock without changing audio playback. **Sync offset** adds a signed
+  fine adjustment; a negative value makes vibration earlier. Settings are saved
+  on the device. Use **Test vibration** to check the motor independently of the
+  selected track. Devices with a fixed-strength motor still support timing and
+  pulse length adjustments.
+
   ---
 
   ## ⚙️ Tech Stack

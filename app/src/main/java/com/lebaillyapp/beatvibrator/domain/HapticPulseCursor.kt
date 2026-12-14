@@ -1,7 +1,11 @@
 package com.lebaillyapp.beatvibrator.domain
 
-internal class HapticPulseCursor(private val pulses: List<VibrationPulse>, startMs: Long) {
-    private var index = firstAtOrAfter(startMs)
+internal class HapticPulseCursor(
+    private val pulses: List<VibrationPulse>,
+    startMs: Long,
+    allowOpeningBeat: Boolean = false,
+) {
+    private var index = firstAtOrAfter(if (allowOpeningBeat && startMs in 0L..40L) 0L else startMs)
     val nextTimeMs: Long? get() = pulses.getOrNull(index)?.timeMs
 
     fun advance(positionMs: Long): VibrationPulse? {

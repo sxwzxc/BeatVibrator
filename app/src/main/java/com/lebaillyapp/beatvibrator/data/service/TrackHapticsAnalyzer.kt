@@ -12,12 +12,15 @@ import com.lebaillyapp.beatvibrator.domain.dsp.OnsetDetector
 import com.lebaillyapp.beatvibrator.domain.dsp.RmsCalculator
 import javax.inject.Inject
 
+// Gather quieter attacks once; playback sensitivity can then filter them without decoding again.
+internal const val HAPTIC_CANDIDATE_THRESHOLD = 0.045f
+
 class TrackHapticsAnalyzer @Inject constructor(
     private val decoder: AudioProcessorService,
     private val postProcessing: PostProcessingService,
 ) {
     suspend fun analyze(uri: Uri): List<VibrationPulse> {
-        val config = DspConfig(onsetThreshold = 0.12f)
+        val config = DspConfig(onsetThreshold = HAPTIC_CANDIDATE_THRESHOLD)
         val dsp = DspAnalysisService(
             ButterworthFilter(config.lowPassCutoff), RmsCalculator(), OnsetDetector(), FFT(), BpmDetector(), config,
         )

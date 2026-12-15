@@ -11,6 +11,12 @@ internal data class VibrationProfile(
 ) {
     fun pulseTimeMs(beatTimeMs: Long): Long = (beatTimeMs + audioDelayMs + timingMs).coerceAtLeast(0L)
 
+    /** Shared minimum intensity gate used by both the motor scheduler and the ECG visualizer. */
+    fun sensitivityThreshold(): Float = 0.68f - 0.62f * (sensitivityPercent / 100f)
+
+    /** Shared pulse duration scaling used by both the motor scheduler and the ECG visualizer. */
+    fun scaledDurationMs(baseMs: Long): Long = (baseMs * lengthPercent / 100L).coerceIn(16L, 450L)
+
     fun serialize(): String = listOf(
         if (enabled) 1 else 0,
         strengthPercent,

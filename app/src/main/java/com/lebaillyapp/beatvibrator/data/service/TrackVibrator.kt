@@ -41,7 +41,7 @@ class TrackVibrator @Inject constructor(
         continuousFallback: Boolean = false,
     ) {
         val vibrator = motor ?: return
-        val threshold = 0.72f - 0.66f * (profile.sensitivityPercent / 100f)
+        val threshold = profile.sensitivityThreshold()
         val adjusted = pulses.asSequence().filter { it.intensity >= threshold }.map { pulse ->
             pulse.copy(
                 timeMs = profile.pulseTimeMs(pulse.timeMs),
@@ -68,7 +68,7 @@ class TrackVibrator @Inject constructor(
                     playPulse(vibrator, pulse, profile, continuousFallback)
                 }
                 val next = cursor.nextTimeMs ?: awaitCancellation()
-                delay((next - now).coerceIn(4L, 20L))
+                delay((next - now).coerceIn(2L, 10L))
             }
         } catch (_: SecurityException) {
             // System restrictions on vibration should never stop audio playback.
@@ -97,7 +97,7 @@ class TrackVibrator @Inject constructor(
     }
 
     private fun duration(baseMs: Long, profile: VibrationProfile): Long =
-        (baseMs * profile.lengthPercent / 100L).coerceIn(16L, 450L)
+        profile.scaledDurationMs(baseMs)
 
     private fun playPulse(
         vibrator: Vibrator,

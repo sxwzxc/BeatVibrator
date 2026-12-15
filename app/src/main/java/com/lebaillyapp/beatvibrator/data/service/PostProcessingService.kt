@@ -1,6 +1,7 @@
 package com.lebaillyapp.beatvibrator.data.service
 
 import com.lebaillyapp.beatvibrator.domain.HapticCandidate
+import com.lebaillyapp.beatvibrator.domain.HapticMusicalRole
 import com.lebaillyapp.beatvibrator.domain.HapticTexture
 import com.lebaillyapp.beatvibrator.domain.VibrationPulse
 import kotlinx.coroutines.Dispatchers
@@ -18,8 +19,9 @@ import kotlin.math.round
 /**
  * ## PostProcessingService
  *
- * Transforms raw onset/candidate events into fine-grained [VibrationPulse] sequences with
- * track-wide dynamic range grading, texture classification, and natural envelope durations.
+ * Transforms raw onset/candidate events into crisp, expressive, fine-grained [VibrationPulse]
+ * sequences with track-wide perceptual dynamic grading, anti-mud density sculpting, musical role
+ * texture shaping, and clean inter-beat breathing gaps.
  */
 @Singleton
 class PostProcessingService @Inject constructor() {
@@ -43,17 +45,21 @@ class PostProcessingService @Inject constructor() {
         private const val MAX_DURATION_MS = 100L
         private const val MIN_DURATION_MS = 20L
 
-        // Fine-grained candidate grading constants
-        private const val CANDIDATE_MIN_INTERVAL_MS = 45L
-        private const val CANDIDATE_MERGE_WINDOW_MS = 55L
-        private const val CANDIDATE_MIN_RMS = 0.002f
+        // Fine-grained adaptive candidate sculpting constants
+        private const val CANDIDATE_MIN_INTERVAL_MS = 56L
+        private const val CANDIDATE_MERGE_WINDOW_MS = 62L
+        private const val CANDIDATE_MIN_RMS = 0.0018f
         private const val DYNAMIC_RANGE_DB = 26f
         private const val LOCAL_CONTEXT_WINDOW_MS = 1_500L
+        private const val DENSITY_WINDOW_MS = 1_000L
+        private const val MAX_EVENTS_PER_SECOND = 7
+        private const val MIN_BREATHING_GAP_MS = 22L
     }
 
     /**
      * Converts rich unnormalized [HapticCandidate]s across the full track into finely graded
-     * [VibrationPulse] events spanning 32 perceptual tiers and three tactile textures.
+     * [VibrationPulse] events spanning 32 perceptual tiers, distinct musical textures, and
+     * clean rhythmic separation.
      */
     internal suspend fun processCandidates(
         candidates: List<HapticCandidate>,
@@ -67,7 +73,7 @@ class PostProcessingService @Inject constructor() {
                 .sortedBy { it.timeMs }
             if (sorted.isEmpty()) return@withContext emptyList<VibrationPulse>()
 
-            val merged = mergeCloseCandidates(sorted)
+            val merged = limitPerceptualDensity(mergeCloseCandidates(sorted))
             if (merged.isEmpty()) return@withContext emptyList<VibrationPulse>()
 
             val rmsValues = merged.map { it.rawRms }.sorted()
@@ -80,21 +86,22 @@ class PostProcessingService @Inject constructor() {
                 DYNAMIC_RANGE_DB
             }
 
-            val pulses = merged.mapIndexed { index, candidate ->
+            val graded = merged.mapIndexed { index, candidate ->
                 // 1. Track-wide perceptual dB loudness (preserves quiet verses vs loud chorus drops)
                 val dbFromCeiling = 20f * log10((candidate.rawRms / ceiling).coerceAtLeast(1e-4f))
                 val globalNorm = ((dbFromCeiling + effectiveRangeDb) / effectiveRangeDb).coerceIn(0f, 1f)
 
-                // 2. Centered local accent contrast within +-1.5s neighborhood, tapered near extremes
+                // 2. Centered local accent contrast + musical saliency modulation, tapered near extremes
                 //    so steady loud choruses reach full intensity without early clipping.
                 val localAvg = localNeighborhoodRms(merged, index)
                 val accentRatio = (candidate.rawRms / localAvg.coerceAtLeast(1e-4f)).coerceIn(0.45f, 2.2f)
                 val accentDb = 20f * log10(accentRatio)
                 val headroomTaper = (1f - abs(2f * globalNorm - 1f)).coerceIn(0.15f, 1f)
                 val accentDelta = (accentDb / 40f).coerceIn(-0.08f, 0.08f) * headroomTaper
+                val saliencyDelta = ((candidate.saliency.coerceIn(0f, 1f) - 0.5f) * 0.14f) * headroomTaper
 
                 val blended = if (merged.size >= 4) {
-                    (globalNorm + accentDelta).coerceIn(0f, 1f)
+                    (globalNorm + accentDelta + saliencyDelta).coerceIn(0f, 1f)
                 } else {
                     globalNorm
                 }
@@ -104,9 +111,9 @@ class PostProcessingService @Inject constructor() {
 
                 val texture = classifyTexture(candidate)
                 val durationMs = when (texture) {
-                    HapticTexture.TRANSIENT -> candidate.naturalDurationMs.coerceIn(18L, 50L)
-                    HapticTexture.PUNCH -> candidate.naturalDurationMs.coerceIn(32L, 165L)
-                    HapticTexture.SUSTAINED -> candidate.naturalDurationMs.coerceIn(85L, 220L)
+                    HapticTexture.TRANSIENT -> candidate.naturalDurationMs.coerceIn(18L, 48L)
+                    HapticTexture.PUNCH -> candidate.naturalDurationMs.coerceIn(32L, 155L)
+                    HapticTexture.SUSTAINED -> candidate.naturalDurationMs.coerceIn(85L, 210L)
                 }
 
                 VibrationPulse(
@@ -121,6 +128,8 @@ class PostProcessingService @Inject constructor() {
                 )
             }
 
+            // Sculpt clean inter-beat breathing gaps so consecutive beats feel crisp instead of muddy.
+            val pulses = sculptBreathingRoom(graded)
             _state.value = PostProcessState.Completed(pulses)
             pulses
         } catch (e: Exception) {
@@ -218,21 +227,26 @@ class PostProcessingService @Inject constructor() {
             }
 
             var dominant = anchor
-            var weightedSharpness = anchor.sharpness * anchor.rawRms
-            var totalWeight = anchor.rawRms
+            var dominantScore = candidateImpact(anchor)
+            var weightedSharpness = anchor.sharpness * dominantScore
+            var totalWeight = dominantScore
             var maxDuration = anchor.naturalDurationMs
 
             var j = i + 1
             while (j < sorted.size && sorted[j].timeMs - anchor.timeMs < CANDIDATE_MERGE_WINDOW_MS) {
                 val next = sorted[j]
-                if (next.rawRms > dominant.rawRms) dominant = next
-                weightedSharpness += next.sharpness * next.rawRms
-                totalWeight += next.rawRms
+                val nextScore = candidateImpact(next)
+                if (nextScore > dominantScore) {
+                    dominant = next
+                    dominantScore = nextScore
+                }
+                weightedSharpness += next.sharpness * nextScore
+                totalWeight += nextScore
                 if (next.naturalDurationMs > maxDuration) maxDuration = next.naturalDurationMs
                 j++
             }
 
-            // Preserve the strongest peak's exact onset timestamp so rhythms stay razor-tight.
+            // Preserve the dominant musical peak's exact onset timestamp and role so rhythms lock cleanly.
             merged += dominant.copy(
                 sharpness = (weightedSharpness / totalWeight.coerceAtLeast(1e-5f)).coerceIn(0f, 1f),
                 naturalDurationMs = maxDuration,
@@ -241,6 +255,62 @@ class PostProcessingService @Inject constructor() {
             i = j
         }
         return merged
+    }
+
+    /**
+     * Prevents overly dense noisy sections from turning the linear motor into continuous buzz
+     * by retaining only the most musically salient events inside any 1-second rolling window.
+     */
+    private fun limitPerceptualDensity(events: List<HapticCandidate>): List<HapticCandidate> {
+        if (events.size <= MAX_EVENTS_PER_SECOND) return events
+        val kept = mutableListOf<HapticCandidate>()
+        for (candidate in events) {
+            val windowStart = candidate.timeMs - DENSITY_WINDOW_MS
+            val recentIndices = mutableListOf<Int>()
+            for (idx in kept.lastIndex downTo 0) {
+                if (kept[idx].timeMs < windowStart) break
+                recentIndices += idx
+            }
+            if (recentIndices.size < MAX_EVENTS_PER_SECOND) {
+                kept += candidate
+            } else {
+                val weakestIdx = recentIndices.minBy { candidateImpact(kept[it]) }
+                if (candidateImpact(candidate) > candidateImpact(kept[weakestIdx]) * 1.08f) {
+                    kept.removeAt(weakestIdx)
+                    kept += candidate
+                }
+            }
+        }
+        return kept
+    }
+
+    /**
+     * Leaves a short clean silent pause before each upcoming beat so linear motors stop cleanly
+     * and every rhythmic hit feels distinct rather than blurring into the next one.
+     */
+    private fun sculptBreathingRoom(pulses: List<VibrationPulse>): List<VibrationPulse> {
+        if (pulses.size <= 1) return pulses
+        return pulses.mapIndexed { index, pulse ->
+            val next = pulses.getOrNull(index + 1) ?: return@mapIndexed pulse
+            val gapMs = next.timeMs - pulse.timeMs
+            val maxAllowedDuration = (gapMs - MIN_BREATHING_GAP_MS).coerceAtLeast(18L)
+            if (pulse.durationMs > maxAllowedDuration) {
+                pulse.copy(durationMs = maxAllowedDuration)
+            } else {
+                pulse
+            }
+        }
+    }
+
+    private fun candidateImpact(candidate: HapticCandidate): Float {
+        val roleWeight = when (candidate.role) {
+            HapticMusicalRole.KICK_BASS -> 1.15f
+            HapticMusicalRole.MELODY_LEAD -> 1.12f
+            HapticMusicalRole.SNARE_SNAP -> 1.05f
+            HapticMusicalRole.GROOVE -> 0.95f
+            HapticMusicalRole.SWELL -> 0.85f
+        }
+        return candidate.rawRms * (0.62f + 0.38f * candidate.saliency.coerceIn(0f, 1f)) * roleWeight
     }
 
     private fun localNeighborhoodRms(events: List<HapticCandidate>, index: Int): Float {
@@ -263,7 +333,16 @@ class PostProcessingService @Inject constructor() {
     }
 
     private fun classifyTexture(candidate: HapticCandidate): HapticTexture = when {
-        candidate.isSwell || (candidate.attackSharpness < 0.36f && candidate.naturalDurationMs >= 85L) ->
+        candidate.isSwell || candidate.role == HapticMusicalRole.SWELL ->
+            HapticTexture.SUSTAINED
+
+        candidate.role == HapticMusicalRole.SNARE_SNAP ->
+            HapticTexture.TRANSIENT
+
+        candidate.role == HapticMusicalRole.KICK_BASS ->
+            HapticTexture.PUNCH
+
+        candidate.attackSharpness < 0.36f && candidate.naturalDurationMs >= 85L ->
             HapticTexture.SUSTAINED
 
         candidate.naturalDurationMs <= 46L && candidate.attackSharpness >= 0.56f ->

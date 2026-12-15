@@ -19,6 +19,8 @@
     <string name="vibration_output_audio_fallback">系统未开放音频直驱 HAL，当前使用连续包络波形</string>
     <string name="vibration_audio_coupled_hal_note">当前由系统音频 HAL 实时直驱马达，频段与延迟滑块仅在波形模式下生效。</string>
     <string name="vibration_analysis_mode">分析频段</string>
+    <string name="vibration_mode_auto">智能自适应</string>
+    <string name="vibration_mode_auto_desc">自适应安静与嘈杂背景，自动抓取主旋律与核心节奏</string>
     <string name="vibration_mode_bass">低频鼓点</string>
     <string name="vibration_mode_voice">人声频段</string>
     <string name="vibration_mode_broad">全频谱</string>
@@ -47,4 +49,15 @@
     <string name="vibration_ms">%1$+d ms</string>
     <string name="vibration_audio_delay_ms">%1$d ms</string>
     <string name="vibration_percent">%1$d%%</string>
+    <string name="telemetry_ecg_label">震感心电图</string>
+    <string name="telemetry_spectrogram_label">同步频谱图</string>
+    <string name="telemetry_bars_label">实时频段</string>
+    <string name="telemetry_empty">选择音频后查看实时震感波形</string>
+    <string name="telemetry_mode_mihaptic">MiHaptic HE</string>
+    <string name="telemetry_mode_audio_hal">Android 音频直驱</string>
+    <string name="telemetry_mode_waveform">多级包络波形</string>
+    <string name="telemetry_mode_muted">震动已关闭</string>
+    <string name="telemetry_view_spectrogram">瀑布频谱对照</string>
+    <string name="telemetry_view_bars">实时柱状频谱</string>
+    <string name="telemetry_view_ecg_only">仅看心电图</string>
 </resources>

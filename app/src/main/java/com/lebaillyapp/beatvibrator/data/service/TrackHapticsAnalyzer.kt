@@ -2,19 +2,17 @@ package com.lebaillyapp.beatvibrator.data.service
 
 import android.net.Uri
 import com.lebaillyapp.beatvibrator.domain.FrequencyBand
+import com.lebaillyapp.beatvibrator.domain.HapticAnalysisProfile
 import com.lebaillyapp.beatvibrator.domain.HapticCandidate
+import com.lebaillyapp.beatvibrator.domain.TrackHapticsAnalysisResult
+import com.lebaillyapp.beatvibrator.domain.TrackSpectrogram
 import com.lebaillyapp.beatvibrator.domain.VibrationPulse
-import com.lebaillyapp.beatvibrator.domain.audioProcess.DecodingResult
 import com.lebaillyapp.beatvibrator.domain.dsp.AnalysisResult
-import com.lebaillyapp.beatvibrator.domain.dsp.BpmDetector
-import com.lebaillyapp.beatvibrator.domain.dsp.ButterworthFilter
-import com.lebaillyapp.beatvibrator.domain.dsp.DspConfig
-import com.lebaillyapp.beatvibrator.domain.dsp.FFT
-import com.lebaillyapp.beatvibrator.domain.dsp.OnsetDetector
-import com.lebaillyapp.beatvibrator.domain.dsp.RmsCalculator
+import com.lebaillyapp.beatvibrator.domain.dsp.SmartMusicHapticsEngine
 import javax.inject.Inject
 import kotlin.math.abs
 import kotlin.math.ln
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 // Gather quieter attacks once; playback sensitivity can then filter them without decoding again.
@@ -24,47 +22,130 @@ private const val SWELL_MIN_RMS = 0.025f
 private const val SWELL_MIN_GAP_MS = 160L
 private const val ABS_MIN_SHARPNESS_HZ = 35f
 private const val ABS_MAX_SHARPNESS_HZ = 4_000f
+private const val MAX_SPECTROGRAM_FRAMES = 72_000
 
 class TrackHapticsAnalyzer @Inject constructor(
     private val decoder: AudioProcessorService,
     private val postProcessing: PostProcessingService,
 ) {
-    internal suspend fun analyze(uri: Uri, band: FrequencyBand): List<VibrationPulse> {
+    internal suspend fun analyzeWithSpectrogram(
+        uri: Uri,
+        profile: HapticAnalysisProfile,
+    ): TrackHapticsAnalysisResult {
+        val fixedBand = if (profile.isAdaptive) null else profile.band
+        return analyzeInternal(uri, fixedBand)
+    }
+
+    internal suspend fun analyze(uri: Uri, profile: HapticAnalysisProfile): List<VibrationPulse> =
+        analyzeWithSpectrogram(uri, profile).pulses
+
+    internal suspend fun analyze(uri: Uri, band: FrequencyBand): List<VibrationPulse> =
+        analyzeInternal(uri, band).pulses
+
+    private suspend fun analyzeInternal(uri: Uri, fixedBand: FrequencyBand?): TrackHapticsAnalysisResult {
         val candidates = mutableListOf<HapticCandidate>()
-        var window: PcmWindow? = null
+        val spectrogramBuilder = SpectrogramAccumulator()
+        var window: SmartPcmWindow? = null
         decoder.scanAudioFile(uri) { samples, sampleRate ->
             require(sampleRate in 8_000..384_000) { "Unsupported sample rate for haptic analysis" }
-            val upper = minOf(band.highHz.toFloat(), sampleRate * 0.48f)
-            if (band.lowHz >= upper) return@scanAudioFile
-            val active = window ?: PcmWindow(sampleRate, band.lowHz, upper, candidates).also { window = it }
+            val resolvedBand = fixedBand?.let { band ->
+                val upper = minOf(band.highHz.toFloat(), sampleRate * 0.48f).toInt()
+                if (band.lowHz >= upper) return@scanAudioFile
+                FrequencyBand(band.lowHz, upper)
+            }
+            val active = window ?: SmartPcmWindow(sampleRate, resolvedBand, candidates, spectrogramBuilder).also { window = it }
             require(active.sampleRate == sampleRate) { "Audio sample rate changed during analysis" }
             active.append(samples)
         }
         window?.finish()
-        return postProcessing.processCandidates(candidates)
+        val pulses = postProcessing.processCandidates(candidates)
+        return TrackHapticsAnalysisResult(
+            pulses = pulses,
+            spectrogram = spectrogramBuilder.build(window?.sampleRate ?: 44_100),
+        )
     }
 
     internal suspend fun hasEmbeddedHapticChannels(uri: Uri): Boolean =
         decoder.detectHapticChannelCount(uri) > 0
 }
 
-private class PcmWindow(
+private class SpectrogramAccumulator {
+    private val stepMs = TrackSpectrogram.DEFAULT_FRAME_STEP_MS
+    private val bandCount = TrackSpectrogram.DEFAULT_BAND_COUNT
+    private val frames = ArrayList<FloatArray>()
+
+    fun record(timeMs: Long, logBands: FloatArray) {
+        if (timeMs < 0L) return
+        val index = (timeMs / stepMs).toInt()
+        if (index !in 0 until MAX_SPECTROGRAM_FRAMES) return
+        while (frames.size <= index) {
+            frames.add(FloatArray(bandCount))
+        }
+        val dst = frames[index]
+        val count = minOf(bandCount, logBands.size)
+        for (b in 0 until count) {
+            if (logBands[b] > dst[b]) dst[b] = logBands[b]
+        }
+    }
+
+    fun build(sampleRate: Int): TrackSpectrogram {
+        if (frames.isEmpty()) return TrackSpectrogram.EMPTY
+
+        // Sample up to ~2000 non-zero band values across the track to estimate P98 scale cleanly.
+        val sampleStride = (frames.size / 120).coerceAtLeast(1)
+        val probe = ArrayList<Float>()
+        var idx = 0
+        while (idx < frames.size) {
+            val row = frames[idx]
+            for (b in 0 until bandCount) {
+                if (row[b] > 1e-4f) probe.add(row[b])
+            }
+            idx += sampleStride
+        }
+        val scale = if (probe.isEmpty()) {
+            1f
+        } else {
+            probe.sort()
+            val p98 = probe[((probe.size - 1) * 0.98f).toInt().coerceIn(0, probe.lastIndex)]
+            p98.coerceAtLeast(0.35f)
+        }
+
+        val packed = ByteArray(frames.size * bandCount)
+        for (f in frames.indices) {
+            val row = frames[f]
+            val base = f * bandCount
+            for (b in 0 until bandCount) {
+                val normalized = (row[b] / scale).coerceIn(0f, 1f)
+                packed[base + b] = (normalized * 255f).roundToInt().coerceIn(0, 255).toByte()
+            }
+        }
+        val maxHz = minOf(TrackSpectrogram.DEFAULT_MAX_HZ, sampleRate * 0.48f)
+            .coerceAtLeast(TrackSpectrogram.DEFAULT_MIN_HZ * 1.5f)
+        return TrackSpectrogram(
+            frameStepMs = stepMs,
+            bandCount = bandCount,
+            minHz = TrackSpectrogram.DEFAULT_MIN_HZ,
+            maxHz = maxHz,
+            data = packed,
+        )
+    }
+}
+
+private class SmartPcmWindow(
     val sampleRate: Int,
-    private val lowHz: Int,
-    private val highHz: Float,
+    private val fixedBand: FrequencyBand?,
     private val candidates: MutableList<HapticCandidate>,
+    private val spectrogramAccumulator: SpectrogramAccumulator,
 ) {
-    private val config = DspConfig(lowPassCutoff = highHz, onsetThreshold = HAPTIC_CANDIDATE_THRESHOLD)
-    private val dsp = DspAnalysisService(
-        ButterworthFilter(config.lowPassCutoff), RmsCalculator(), OnsetDetector(), FFT(), BpmDetector(), config,
-    )
-    private val overlap = sampleRate / 5
-    private val buffer = FloatArray(sampleRate * 8 + 2 * overlap)
+    private val engine = SmartMusicHapticsEngine(sampleRate)
+    // 750 ms overlap on each side ensures the +-550 ms adaptive local median/MAD filter
+    // has full uninterrupted context across every chunk boundary.
+    private val overlap = (sampleRate * 3) / 4
+    private val buffer = FloatArray(sampleRate * 10 + 2 * overlap)
     private var filled = 0
     private var offset = 0L
-    private val band = FrequencyBand(lowHz, highHz.toInt().coerceAtLeast(lowHz + 1))
 
-    suspend fun append(samples: FloatArray) {
+    fun append(samples: FloatArray) {
         var consumed = 0
         while (consumed < samples.size) {
             val count = minOf(samples.size - consumed, buffer.size - filled)
@@ -73,7 +154,6 @@ private class PcmWindow(
             filled += count
             if (filled == buffer.size) {
                 val step = buffer.size - 2 * overlap
-                // Keep context on both sides of each boundary, but emit each region once.
                 analyzeWindow(filled - overlap)
                 buffer.copyInto(buffer, 0, step, filled)
                 offset += step
@@ -82,16 +162,20 @@ private class PcmWindow(
         }
     }
 
-    suspend fun finish() = analyzeWindow(filled)
+    fun finish() = analyzeWindow(filled)
 
-    private suspend fun analyzeWindow(end: Int) {
+    private fun analyzeWindow(end: Int) {
         val start = if (offset == 0L) 0 else overlap
         if (end <= start || filled == 0) return
         val pcm = if (filled == buffer.size) buffer else buffer.copyOf(filled)
-        val decoded = DecodingResult(listOf(pcm), sampleRate, 1, filled.toLong(), filled.toFloat() / sampleRate, 0L)
-        // Keep attacks at their recorded timestamps, without snapping to a BPM grid.
-        val analysis = dsp.analyseAudio(decoded, estimateTempo = false, highPassHz = lowHz)
-        candidates += extractHapticCandidates(analysis, offset, start, end, band)
+        candidates += engine.analyzeWindow(
+            samples = pcm,
+            offsetSamples = offset,
+            startSample = start,
+            endSample = end,
+            fixedBand = fixedBand,
+            onSpectrumFrame = spectrogramAccumulator::record,
+        )
     }
 }
 
@@ -111,7 +195,7 @@ internal fun weightedOnsets(analysis: AnalysisResult, offset: Long, start: Int, 
 
 /**
  * Extracts unnormalized physical RMS, spectral centroid sharpness, transient attack sharpness,
- * natural envelope decay, and sustained energy swells from a DSP analysis window.
+ * natural envelope decay, and sustained energy swells from a legacy [AnalysisResult] window.
  */
 internal fun extractHapticCandidates(
     analysis: AnalysisResult,
@@ -127,8 +211,8 @@ internal fun extractHapticCandidates(
     val config = analysis.config
     val attackLen = (sampleRate * 35 / 1000).coerceAtLeast(32)
     val preLen = (sampleRate * 25 / 1000).coerceAtLeast(24)
-    val stepLen = (sampleRate / 100).coerceAtLeast(16) // 10 ms decay measurement hop
-    val maxDecaySteps = 22 // up to 220 ms natural tail
+    val stepLen = (sampleRate / 100).coerceAtLeast(16)
+    val maxDecaySteps = 22
 
     val extracted = mutableListOf<HapticCandidate>()
     val occupiedTimes = mutableListOf<Long>()
@@ -169,7 +253,6 @@ internal fun extractHapticCandidates(
         )
     }
 
-    // Also capture sustained bass/vocal energy swells in passages without sharp spectral-flux attacks.
     val blockLen = (sampleRate * 40 / 1000).coerceAtLeast(64)
     val clampedEnd = minOf(end, samples.size)
     if (clampedEnd - start >= blockLen * 3) {
@@ -294,7 +377,6 @@ private fun measureEnvelopeDecay(
     var prev = peakRms
     for (s in (peakStep + 1) until count) {
         val current = stepRms[s]
-        // Stop early if energy fades below tail floor or a fresh attack rises sharply.
         if (current < threshold) break
         if (s >= peakStep + 2 && current > prev * 1.45f && current > peakRms * 0.5f) break
         decaySteps = s + 1

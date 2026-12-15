@@ -15,10 +15,11 @@ import com.lebaillyapp.beatvibrator.data.service.PlaybackSessionService
 import com.lebaillyapp.beatvibrator.data.service.PlayerState
 import com.lebaillyapp.beatvibrator.data.service.TrackHapticsAnalyzer
 import com.lebaillyapp.beatvibrator.data.service.TrackVibrator
-import com.lebaillyapp.beatvibrator.domain.FrequencyBand
 import com.lebaillyapp.beatvibrator.domain.HapticAnalysisProfile
 import com.lebaillyapp.beatvibrator.domain.HapticCapabilities
 import com.lebaillyapp.beatvibrator.domain.HapticOutputMode
+import com.lebaillyapp.beatvibrator.domain.TrackHapticsAnalysisResult
+import com.lebaillyapp.beatvibrator.domain.TrackSpectrogram
 import com.lebaillyapp.beatvibrator.domain.VibrationProfile
 import com.lebaillyapp.beatvibrator.domain.VibrationPulse
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -49,6 +50,7 @@ class PlaybackViewModel @Inject constructor(
 ) : ViewModel() {
     private data class AnalyzedTrackHaptics(
         val pulses: List<VibrationPulse> = emptyList(),
+        val spectrogram: TrackSpectrogram = TrackSpectrogram.EMPTY,
         val hasEmbeddedHaptics: Boolean = false,
     )
 
@@ -87,6 +89,12 @@ class PlaybackViewModel @Inject constructor(
     internal val vibration = _vibration.asStateFlow()
     internal val hasMotor = vibrator.available
     internal val adjustableStrength = vibrator.canAdjustStrength
+    internal val hapticPulses = trackHaptics
+        .map { it.pulses }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    internal val trackSpectrogram = trackHaptics
+        .map { it.spectrogram }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, TrackSpectrogram.EMPTY)
     internal val detectedBeats = trackHaptics.map { it.pulses.size }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
     internal val detectedLevels = trackHaptics
         .map { state -> state.pulses.map { it.level }.distinct().size }
@@ -94,6 +102,9 @@ class PlaybackViewModel @Inject constructor(
     internal val hapticCapabilities = trackHaptics
         .map { state -> buildCapabilities(state.hasEmbeddedHaptics) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, buildCapabilities(false))
+
+    /** Reads the live millisecond clock directly from ExoPlayer for smooth 60/120 fps ECG rendering. */
+    fun exactPositionMs(): Long = playback.positionWhilePlaying() ?: playback.currentPositionMs.value
 
     private fun buildCapabilities(hasEmbeddedHaptics: Boolean): HapticCapabilities = HapticCapabilities(
         miHapticAvailable = vibrator.miHapticAvailable,
@@ -206,17 +217,17 @@ class PlaybackViewModel @Inject constructor(
         _analysis.value = profile
         vibrationPreferences.edit().putString("analysis_mode", profile.mode.name)
             .putInt("analysis_low", profile.custom.lowHz).putInt("analysis_high", profile.custom.highHz).apply()
-        if (previous.band != profile.band) selectedUri?.let(::analyzeTrack)
+        if (previous.mode != profile.mode || previous.band != profile.band) selectedUri?.let(::analyzeTrack)
     }
 
     private fun analyzeTrack(uri: Uri) {
         preparation?.cancel()
         trackHaptics.value = AnalyzedTrackHaptics()
         preparingHaptics.value = startWhenReady
-        val band = _analysis.value.band
+        val analysisProfile = _analysis.value
         preparation = viewModelScope.launch {
             val hasEmbeddedHaptics = if (vibrator.available) detectEmbeddedHaptics(uri) else false
-            val pulses = if (vibrator.available) prepareHaptics(uri, band) else emptyList()
+            val analysisResult = prepareHaptics(uri, analysisProfile)
             if (startWhenReady) {
                 try {
                     checkNotNull(withTimeoutOrNull(10_000L) { awaitSession() }) { "Playback session unavailable" }
@@ -237,7 +248,8 @@ class PlaybackViewModel @Inject constructor(
             }
             if (startError.value == null) {
                 trackHaptics.value = AnalyzedTrackHaptics(
-                    pulses = pulses,
+                    pulses = analysisResult.pulses,
+                    spectrogram = analysisResult.spectrogram,
                     hasEmbeddedHaptics = hasEmbeddedHaptics,
                 )
             }
@@ -284,13 +296,14 @@ class PlaybackViewModel @Inject constructor(
         false
     }
 
-    private suspend fun prepareHaptics(uri: Uri, band: FrequencyBand): List<VibrationPulse> = try {
-        withTimeoutOrNull(20_000L) { analyzer.analyze(uri, band) }.orEmpty()
+    private suspend fun prepareHaptics(uri: Uri, profile: HapticAnalysisProfile): TrackHapticsAnalysisResult = try {
+        withTimeoutOrNull(30_000L) { analyzer.analyzeWithSpectrogram(uri, profile) }
+            ?: TrackHapticsAnalysisResult(emptyList(), TrackSpectrogram.EMPTY)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {
         Log.w("BeatVibrator", "Haptic analysis unavailable: ${error.javaClass.simpleName}")
-        emptyList()
+        TrackHapticsAnalysisResult(emptyList(), TrackSpectrogram.EMPTY)
     }
 
     private fun readDisplayName(uri: Uri): String? = runCatching {

@@ -276,13 +276,23 @@ private fun AnalysisSettings(
             }
         }
     }
-    if (profile.mode == HapticAnalysisMode.CUSTOM) {
-        CustomBandFields(profile.custom, enabled) { onChange(profile.copy(custom = it)) }
-    } else {
-        Text(
-            stringResource(R.string.vibration_band_value, profile.band.lowHz, profile.band.highHz),
-            style = MaterialTheme.typography.bodySmall,
-        )
+    when (profile.mode) {
+        HapticAnalysisMode.AUTO -> {
+            Text(
+                stringResource(R.string.vibration_mode_auto_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        HapticAnalysisMode.CUSTOM -> {
+            CustomBandFields(profile.custom, enabled) { onChange(profile.copy(custom = it)) }
+        }
+        else -> {
+            Text(
+                stringResource(R.string.vibration_band_value, profile.band.lowHz, profile.band.highHz),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
     }
 }
 
@@ -331,6 +341,7 @@ private fun CustomBandFields(band: FrequencyBand, enabled: Boolean, onApply: (Fr
 
 private val HapticAnalysisMode.label: Int
     get() = when (this) {
+        HapticAnalysisMode.AUTO -> R.string.vibration_mode_auto
         HapticAnalysisMode.BASS -> R.string.vibration_mode_bass
         HapticAnalysisMode.VOICE -> R.string.vibration_mode_voice
         HapticAnalysisMode.BROAD -> R.string.vibration_mode_broad

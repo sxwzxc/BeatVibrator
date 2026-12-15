@@ -19,6 +19,8 @@
     <string name="vibration_output_audio_fallback">Continuous envelope fallback (Audio-coupled HAL unavailable)</string>
     <string name="vibration_audio_coupled_hal_note">Driven in real time by Android Audio HAL. Band and sync sliders apply to waveform mode.</string>
     <string name="vibration_analysis_mode">Analysis mode</string>
+    <string name="vibration_mode_auto">Smart adaptive</string>
+    <string name="vibration_mode_auto_desc">Adapts to quiet &amp; noisy mixes, tracking main beats and melody</string>
     <string name="vibration_mode_bass">Bass beats</string>
     <string name="vibration_mode_voice">Voice range</string>
     <string name="vibration_mode_broad">Broad spectrum</string>
@@ -47,4 +49,15 @@
     <string name="vibration_ms">%1$+d ms</string>
     <string name="vibration_audio_delay_ms">%1$d ms</string>
     <string name="vibration_percent">%1$d%%</string>
+    <string name="telemetry_ecg_label">HAPTIC ECG</string>
+    <string name="telemetry_spectrogram_label">SPECTRUM</string>
+    <string name="telemetry_bars_label">LIVE BANDS</string>
+    <string name="telemetry_empty">Load audio to inspect haptic trace</string>
+    <string name="telemetry_mode_mihaptic">MiHaptic HE</string>
+    <string name="telemetry_mode_audio_hal">Android Audio HAL</string>
+    <string name="telemetry_mode_waveform">Multi-Level Waveform</string>
+    <string name="telemetry_mode_muted">Vibration off</string>
+    <string name="telemetry_view_spectrogram">Spectrogram comparison</string>
+    <string name="telemetry_view_bars">Live frequency bars</string>
+    <string name="telemetry_view_ecg_only">ECG only</string>
 </resources>

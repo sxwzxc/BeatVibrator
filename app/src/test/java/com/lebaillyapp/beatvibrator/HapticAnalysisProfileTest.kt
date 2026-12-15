@@ -5,6 +5,7 @@ import com.lebaillyapp.beatvibrator.domain.HapticAnalysisMode
 import com.lebaillyapp.beatvibrator.domain.HapticAnalysisProfile
 import com.lebaillyapp.beatvibrator.domain.dsp.ButterworthFilter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -14,11 +15,14 @@ import kotlin.math.sqrt
 class HapticAnalysisProfileTest {
     @Test
     fun presetsAndSavedCustomBandSelectDifferentRanges() {
-        assertEquals(FrequencyBand(0, 200), HapticAnalysisProfile().band)
+        assertEquals(HapticAnalysisMode.AUTO, HapticAnalysisProfile().mode)
+        assertTrue(HapticAnalysisProfile().isAdaptive)
+        assertEquals(FrequencyBand(0, 200), HapticAnalysisProfile(HapticAnalysisMode.BASS).band)
+        assertFalse(HapticAnalysisProfile(HapticAnalysisMode.BASS).isAdaptive)
         assertEquals(FrequencyBand(250, 3500), HapticAnalysisProfile(HapticAnalysisMode.VOICE).band)
         assertEquals(FrequencyBand(90, 1100), HapticAnalysisProfile.restore("CUSTOM", 90, 1100).band)
         assertEquals(FrequencyBand(7960, 8000), HapticAnalysisProfile.restore("CUSTOM", 9999, 1).band)
-        assertEquals(HapticAnalysisMode.BASS, HapticAnalysisProfile.restore("unknown", 90, 1100).mode)
+        assertEquals(HapticAnalysisMode.AUTO, HapticAnalysisProfile.restore("unknown", 90, 1100).mode)
     }
 
     @Test

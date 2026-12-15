@@ -91,13 +91,13 @@ class HapticEcgSamplerTest {
 
         val lowSums = FloatArray(TrackSpectrogram.DEFAULT_BAND_COUNT)
         val highSums = FloatArray(TrackSpectrogram.DEFAULT_BAND_COUNT)
-        engine.analyzeWindow(pcm, 0L, 0, pcm.size, fixedBand = null) { timeMs, bands ->
+        engine.analyzeWindow(pcm, 0L, 0, pcm.size, fixedBand = null, onSpectrumFrame = { timeMs, bands ->
             if (timeMs in 200L..800L) {
                 for (b in bands.indices) lowSums[b] += bands[b]
             } else if (timeMs in 1_200L..1_800L) {
                 for (b in bands.indices) highSums[b] += bands[b]
             }
-        }
+        })
 
         val lowPeakBand = lowSums.indices.maxBy { lowSums[it] }
         val highPeakBand = highSums.indices.maxBy { highSums[it] }

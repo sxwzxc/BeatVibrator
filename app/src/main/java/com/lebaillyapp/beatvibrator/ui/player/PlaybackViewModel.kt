@@ -17,6 +17,7 @@ import com.lebaillyapp.beatvibrator.data.service.TrackHapticsAnalyzer
 import com.lebaillyapp.beatvibrator.data.service.TrackVibrator
 import com.lebaillyapp.beatvibrator.domain.HapticAnalysisProfile
 import com.lebaillyapp.beatvibrator.domain.HapticCapabilities
+import com.lebaillyapp.beatvibrator.domain.HapticFeelMode
 import com.lebaillyapp.beatvibrator.domain.HapticOutputMode
 import com.lebaillyapp.beatvibrator.domain.TrackHapticsAnalysisResult
 import com.lebaillyapp.beatvibrator.domain.TrackSpectrogram
@@ -114,12 +115,16 @@ class PlaybackViewModel @Inject constructor(
     )
 
     internal fun changeVibration(profile: VibrationProfile) {
-        if (profile == _vibration.value) return
+        val previous = _vibration.value
+        if (profile == previous) return
         _vibration.value = profile
         vibrationPreferences.edit().putString("profile", profile.serialize()).apply()
         if (!profile.enabled) {
             playback.setAudioCoupledHaptics(false, trackHaptics.value.hasEmbeddedHaptics)
             vibrator.cancel()
+        }
+        if (previous.feelMode != profile.feelMode) {
+            selectedUri?.let(::analyzeTrack)
         }
     }
 
@@ -225,9 +230,10 @@ class PlaybackViewModel @Inject constructor(
         trackHaptics.value = AnalyzedTrackHaptics()
         preparingHaptics.value = startWhenReady
         val analysisProfile = _analysis.value
+        val feelMode = _vibration.value.feelMode
         preparation = viewModelScope.launch {
             val hasEmbeddedHaptics = if (vibrator.available) detectEmbeddedHaptics(uri) else false
-            val analysisResult = prepareHaptics(uri, analysisProfile)
+            val analysisResult = prepareHaptics(uri, analysisProfile, feelMode)
             if (startWhenReady) {
                 try {
                     checkNotNull(withTimeoutOrNull(10_000L) { awaitSession() }) { "Playback session unavailable" }
@@ -296,8 +302,12 @@ class PlaybackViewModel @Inject constructor(
         false
     }
 
-    private suspend fun prepareHaptics(uri: Uri, profile: HapticAnalysisProfile): TrackHapticsAnalysisResult = try {
-        withTimeoutOrNull(30_000L) { analyzer.analyzeWithSpectrogram(uri, profile) }
+    private suspend fun prepareHaptics(
+        uri: Uri,
+        profile: HapticAnalysisProfile,
+        feelMode: HapticFeelMode,
+    ): TrackHapticsAnalysisResult = try {
+        withTimeoutOrNull(30_000L) { analyzer.analyzeWithSpectrogram(uri, profile, feelMode) }
             ?: TrackHapticsAnalysisResult(emptyList(), TrackSpectrogram.EMPTY)
     } catch (cancelled: CancellationException) {
         throw cancelled

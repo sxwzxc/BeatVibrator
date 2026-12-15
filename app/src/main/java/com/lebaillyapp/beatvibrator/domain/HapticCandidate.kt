@@ -33,3 +33,14 @@ internal data class HapticCandidate(
     val saliency: Float = 0.5f,
     val role: HapticMusicalRole = HapticMusicalRole.GROOVE,
 )
+
+/**
+ * A single 25 ms continuous melody contour sample capturing background-subtracted melodic
+ * energy, instantaneous pitch sharpness, and spectral flatness for Melody mode phrasing.
+ */
+internal data class MelodyContourFrame(
+    val timeMs: Long,
+    val energy: Float,
+    val sharpness: Float,
+    val flatness: Float,
+)

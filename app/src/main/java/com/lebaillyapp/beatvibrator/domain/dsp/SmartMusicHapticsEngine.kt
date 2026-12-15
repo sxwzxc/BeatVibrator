@@ -83,6 +83,7 @@ internal class SmartMusicHapticsEngine(private val sampleRate: Int) {
         endSample: Int,
         fixedBand: FrequencyBand? = null,
         onSpectrumFrame: ((timeMs: Long, logBands: FloatArray) -> Unit)? = null,
+        onMelodyFrame: ((timeMs: Long, energy: Float, sharpness: Float, flatness: Float) -> Unit)? = null,
     ): List<HapticCandidate> {
         if (samples.size < fftSize || endSample <= startSample) return emptyList()
         val frameCount = (samples.size - fftSize) / hopSize + 1
@@ -113,9 +114,9 @@ internal class SmartMusicHapticsEngine(private val sampleRate: Int) {
         }
 
         return if (fixedBand == null) {
-            analyzeAdaptiveMultiBand(samples, linMag, logMag, offsetSamples, startSample, endSample)
+            analyzeAdaptiveMultiBand(samples, linMag, logMag, offsetSamples, startSample, endSample, onMelodyFrame)
         } else {
-            analyzeFixedBand(samples, linMag, logMag, offsetSamples, startSample, endSample, fixedBand)
+            analyzeFixedBand(samples, linMag, logMag, offsetSamples, startSample, endSample, fixedBand, onMelodyFrame)
         }
     }
 
@@ -126,6 +127,7 @@ internal class SmartMusicHapticsEngine(private val sampleRate: Int) {
         offsetSamples: Long,
         startSample: Int,
         endSample: Int,
+        onMelodyFrame: ((timeMs: Long, energy: Float, sharpness: Float, flatness: Float) -> Unit)?,
     ): List<HapticCandidate> {
         val frameCount = linMag.size
         val nyquist = sampleRate * 0.48f
@@ -136,8 +138,11 @@ internal class SmartMusicHapticsEngine(private val sampleRate: Int) {
         val grooveHi = hzToBin(minOf(450f, nyquist))
         val melodyLo = hzToBin(minOf(180f, nyquist))
         val melodyHi = hzToBin(minOf(2_800f, nyquist))
-        val snapLo = hzToBin(minOf(1_200f, nyquist))
-        val snapHi = hzToBin(minOf(8_000f, nyquist))
+        val snapLoHz = minOf(1_200f, nyquist)
+        val snapHiHz = minOf(8_000f, nyquist).coerceAtLeast(snapLoHz + 40f)
+        val snapLo = hzToBin(snapLoHz)
+        val snapHi = hzToBin(snapHiHz)
+        val snapSubBands = buildLogSubBands(snapLoHz, snapHiHz, maxSubBands = 3)
         val flatLo = hzToBin(minOf(150f, nyquist))
         val flatHi = hzToBin(minOf(6_000f, nyquist))
 
@@ -196,15 +201,32 @@ internal class SmartMusicHapticsEngine(private val sampleRate: Int) {
             melodyEnergy[f] = sqrt(tonalEnergySq).toFloat()
             melodyPeakHz[f] = (strongestTonalBin * binHz).coerceIn(180f, 2_800f)
 
+            if (onMelodyFrame != null) {
+                val centerSample = f * hopSize + fftSize / 2
+                if (centerSample in startSample until endSample) {
+                    val noiseDamp = (1f - (flatness[f] - 0.35f).coerceIn(0f, 0.55f) * 0.9f).coerceIn(0.35f, 1f)
+                    val bassSupport = (0.58f * kickEnergy[f] + 0.42f * grooveEnergy[f]) * noiseDamp
+                    val contourEnergy = maxOf(melodyEnergy[f], bassSupport)
+                    val contourSharpness = if (melodyEnergy[f] >= bassSupport * 0.72f && melodyEnergy[f] > 1e-4f) {
+                        (0.30f + 0.58f * logPos(melodyPeakHz[f], 180f, 2_400f)).coerceIn(0.28f, 0.90f)
+                    } else {
+                        val lowHz = bandSpectralCentroid(lin, kickLo, grooveHi)
+                        (0.08f + 0.32f * logPos(lowHz, 35f, 420f)).coerceIn(0.06f, 0.44f)
+                    }
+                    val timeMs = (offsetSamples + centerSample) * 1000L / sampleRate
+                    onMelodyFrame(timeMs, contourEnergy, contourSharpness, flatness[f])
+                }
+            }
+
             if (f < 2) continue
             val prev1 = logMag[f - 1]
             val prev2 = logMag[f - 2]
 
             kickFlux[f] = superFluxMean(log, prev1, prev2, kickLo, kickHi)
-            grooveFlux[f] = superFluxMean(log, prev1, prev2, grooveLo, grooveHi)
+            grooveFlux[f] = superFluxTopMean(log, prev1, prev2, grooveLo, grooveHi, maxTopBins = 6)
 
-            // Gate crisp high-band flux by low flatness / transient contrast so continuous hiss never spams.
-            val rawSnap = superFluxMean(log, prev1, prev2, snapLo, snapHi)
+            // Use logarithmic sub-band top-K flux for crisp high-band percussion so wide treble isn't diluted.
+            val rawSnap = subBandSuperFlux(log, prev1, prev2, snapSubBands)
             val snapContrast = (snapEnergy[f] / (snapEnergy[f - 1] + snapEnergy[f - 2] + 1e-4f)).coerceIn(0f, 3f)
             snapFlux[f] = if (snapContrast > 0.65f) rawSnap * (0.6f + 0.4f * (snapContrast / 3f)) else rawSnap * 0.25f
 
@@ -368,6 +390,7 @@ internal class SmartMusicHapticsEngine(private val sampleRate: Int) {
         startSample: Int,
         endSample: Int,
         band: FrequencyBand,
+        onMelodyFrame: ((timeMs: Long, energy: Float, sharpness: Float, flatness: Float) -> Unit)?,
     ): List<HapticCandidate> {
         val frameCount = linMag.size
         val nyquist = sampleRate * 0.48f
@@ -377,19 +400,52 @@ internal class SmartMusicHapticsEngine(private val sampleRate: Int) {
         val hiBin = hzToBin(hiHz)
         if (hiBin < loBin) return emptyList()
 
+        // Split wide frequency bands (e.g. Broad 40..8000 Hz, Voice 250..3500 Hz) into logarithmic
+        // octave sub-bands so narrow musical attacks are never diluted across hundreds of quiet bins.
+        val octaves = (ln(hiHz / loHz) / ln(2f)).coerceAtLeast(0.5f)
+        val subBandCount = (octaves / 0.85f).roundToInt().coerceIn(1, 8)
+        val subBands = buildLogSubBands(loHz, hiHz, maxSubBands = subBandCount)
+
         val bandFlux = FloatArray(frameCount)
         val bandEnergy = FloatArray(frameCount)
         val flatness = FloatArray(frameCount)
+        val scratch = FloatArray((hiBin - loBin + 1).coerceAtLeast(1))
 
         for (f in 0 until frameCount) {
-            bandEnergy[f] = bandRmsEnergy(linMag[f], loBin, hiBin)
-            flatness[f] = computeSpectralFlatness(linMag[f], loBin, hiBin)
+            val lin = linMag[f]
+            bandEnergy[f] = bandRmsEnergy(lin, loBin, hiBin)
+            flatness[f] = computeSpectralFlatness(lin, loBin, hiBin)
+
+            if (onMelodyFrame != null) {
+                val centerSample = f * hopSize + fftSize / 2
+                if (centerSample in startSample until endSample) {
+                    val contourEnergy = if (hiBin - loBin >= 16) {
+                        val cnt = hiBin - loBin + 1
+                        for (i in 0 until cnt) scratch[i] = lin[loBin + i]
+                        Arrays.sort(scratch, 0, cnt)
+                        val floor = scratch[(cnt * 0.40f).toInt().coerceIn(0, cnt - 1)]
+                        var excessSq = 0.0
+                        for (k in loBin..hiBin) {
+                            val ex = (lin[k] - floor * 1.45f).coerceAtLeast(0f)
+                            excessSq += ex.toDouble() * ex.toDouble()
+                        }
+                        sqrt(excessSq * 0.5).toFloat()
+                    } else {
+                        bandEnergy[f]
+                    }
+                    val cHz = bandSpectralCentroid(lin, loBin, hiBin)
+                    val sharp = (0.55f * logPos(cHz, 35f, 4_000f) + 0.45f * logPos(cHz, loHz, hiHz)).coerceIn(0f, 1f)
+                    val timeMs = (offsetSamples + centerSample) * 1000L / sampleRate
+                    onMelodyFrame(timeMs, contourEnergy, sharp, flatness[f])
+                }
+            }
+
             if (f >= 2) {
-                bandFlux[f] = superFluxMean(logMag[f], logMag[f - 1], logMag[f - 2], loBin, hiBin)
+                bandFlux[f] = subBandSuperFlux(logMag[f], logMag[f - 1], logMag[f - 2], subBands)
             }
         }
 
-        val prominence = adaptiveProminence(bandFlux, flatness, minAbsFlux = 0.018f, minSpread = 0.024f)
+        val prominence = adaptiveProminence(bandFlux, flatness, minAbsFlux = 0.020f, minSpread = 0.026f)
         applyTempoCoherenceBoost(prominence)
         val peaks = pickSalientPeaks(prominence, flatness, minIntervalMs = 50L)
         if (peaks.isEmpty()) return emptyList()
@@ -646,6 +702,61 @@ internal class SmartMusicHapticsEngine(private val sampleRate: Int) {
         val tailFrames = (decayEnd - peakFrame).coerceAtLeast(1)
         val decayRatio = (tailFrames.toFloat() / totalFrames).coerceIn(0.30f, 0.88f)
         return durationMs to decayRatio
+    }
+
+    private fun buildLogSubBands(loHz: Float, hiHz: Float, maxSubBands: Int): List<IntRange> {
+        val count = maxSubBands.coerceIn(1, 8)
+        val ratio = (hiHz / loHz.coerceAtLeast(1f)).toDouble().coerceAtLeast(1.05)
+        val ranges = ArrayList<IntRange>(count)
+        for (i in 0 until count) {
+            val f0 = (loHz * ratio.pow(i.toDouble() / count)).toFloat()
+            val f1 = (loHz * ratio.pow((i + 1).toDouble() / count)).toFloat()
+            val b0 = hzToBin(f0)
+            val b1 = hzToBin(f1).coerceAtLeast(b0)
+            ranges += (b0..b1)
+        }
+        return ranges
+    }
+
+    private fun subBandSuperFlux(
+        curr: FloatArray,
+        prev1: FloatArray,
+        prev2: FloatArray,
+        subBands: List<IntRange>,
+    ): Float {
+        if (subBands.isEmpty()) return 0f
+        var best = 0f
+        var sum = 0f
+        for (range in subBands) {
+            val value = superFluxTopMean(curr, prev1, prev2, range.first, range.last, maxTopBins = 4)
+            sum += value
+            if (value > best) best = value
+        }
+        val othersMean = if (subBands.size > 1) (sum - best) / (subBands.size - 1) else 0f
+        return best + 0.30f * othersMean
+    }
+
+    private fun superFluxTopMean(
+        curr: FloatArray,
+        prev1: FloatArray,
+        prev2: FloatArray,
+        lo: Int,
+        hi: Int,
+        maxTopBins: Int,
+    ): Float {
+        if (hi < lo) return 0f
+        val binCount = hi - lo + 1
+        if (binCount <= maxTopBins) {
+            return superFluxMean(curr, prev1, prev2, lo, hi)
+        }
+        val top = FloatArray(maxTopBins)
+        for (k in lo..hi) {
+            val diff = superFluxBin(curr, prev1, prev2, k)
+            if (diff > 0f) insertTopDescending(top, diff)
+        }
+        var sum = 0f
+        for (v in top) sum += v
+        return sum / maxTopBins
     }
 
     private fun superFluxMean(curr: FloatArray, prev1: FloatArray, prev2: FloatArray, lo: Int, hi: Int): Float {

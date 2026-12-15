@@ -45,7 +45,7 @@ class TrackVibrator @Inject constructor(
         val adjusted = pulses.asSequence().filter { it.intensity >= threshold }.map { pulse ->
             pulse.copy(
                 timeMs = profile.pulseTimeMs(pulse.timeMs),
-                durationMs = duration(pulse.durationMs, profile),
+                durationMs = profile.resolvedDurationMs(pulse),
             )
         }.toList()
         if (adjusted.isEmpty()) return
@@ -82,22 +82,19 @@ class TrackVibrator @Inject constructor(
         val vibrator = motor ?: return
         try {
             if (profile.outputMode == HapticOutputMode.MIHAPTIC_WAVEFORM && miHaptic.available) {
-                val heJson = MiHapticPatternBuilder.buildPreviewHeJson(profile.strengthPercent)
+                val heJson = MiHapticPatternBuilder.buildPreviewHeJson(profile.strengthPercent, profile.feelMode)
                 if (miHaptic.playHeJson(heJson)) return
             }
             if (vibrator.hasAmplitudeControl()) {
-                val envelope = MiHapticPatternBuilder.buildPreviewEnvelope(profile.strengthPercent)
+                val envelope = MiHapticPatternBuilder.buildPreviewEnvelope(profile.strengthPercent, profile.feelMode)
                 vibrateEffect(vibrator, VibrationEffect.createWaveform(envelope.timings, envelope.amplitudes, -1))
             } else {
-                vibrateEffect(vibrator, VibrationEffect.createOneShot(duration(90L, profile), VibrationEffect.DEFAULT_AMPLITUDE))
+                vibrateEffect(vibrator, VibrationEffect.createOneShot(profile.scaledDurationMs(90L), VibrationEffect.DEFAULT_AMPLITUDE))
             }
         } catch (_: SecurityException) {
             // Keep the settings dialog usable if vibration is denied.
         }
     }
-
-    private fun duration(baseMs: Long, profile: VibrationProfile): Long =
-        profile.scaledDurationMs(baseMs)
 
     private fun playPulse(
         vibrator: Vibrator,
@@ -110,7 +107,15 @@ class TrackVibrator @Inject constructor(
             if (miHaptic.playHeJson(heJson)) return
         }
 
-        if (!continuousFallback && pulse.texture == HapticTexture.TRANSIENT && pulse.durationMs <= 38L) {
+        // Only use light hardware UI primitives for short discrete beat taps at normal strength;
+        // continuous melody phrases and >110% overdrive use full-torque multi-step waveforms.
+        if (
+            !continuousFallback &&
+            !pulse.isContinuousContour &&
+            profile.strengthPercent <= 110 &&
+            pulse.texture == HapticTexture.TRANSIENT &&
+            pulse.durationMs <= 38L
+        ) {
             buildPrimitiveEffect(vibrator, pulse, profile.strengthPercent)?.let { primitiveEffect ->
                 vibrateEffect(vibrator, primitiveEffect)
                 return
@@ -137,7 +142,7 @@ class TrackVibrator @Inject constructor(
         strengthPercent: Int,
     ): VibrationEffect? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        val scale = (pulse.intensity * (strengthPercent / 100f)).coerceIn(0.08f, 1f)
+        val scale = MiHapticPatternBuilder.effectiveDrive(pulse.intensity, strengthPercent).coerceIn(0.10f, 1f)
         val primitiveId = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && pulse.sharpness < 0.30f ->
                 VibrationEffect.Composition.PRIMITIVE_THUD

@@ -8,6 +8,14 @@ internal enum class HapticOutputMode {
     AUDIO_COUPLED,
 }
 
+internal enum class HapticFeelMode {
+    /** Discrete rhythmic impacts with crisp attacks and breathing room (drums, percussive grooves). */
+    BEAT,
+
+    /** Continuous flowing intensity and pitch contour following long notes, vocals, and legato phrases. */
+    MELODY,
+}
+
 internal data class HapticCapabilities(
     val miHapticAvailable: Boolean = false,
     val audioHapticPlaybackSupported: Boolean = false,

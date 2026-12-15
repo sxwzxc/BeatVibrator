@@ -60,4 +60,11 @@
     <string name="telemetry_view_spectrogram">瀑布频谱对照</string>
     <string name="telemetry_view_bars">实时柱状频谱</string>
     <string name="telemetry_view_ecg_only">仅看心电图</string>
+    <string name="vibration_feel_mode">震动风格</string>
+    <string name="vibration_feel_beat_title">鼓点模式</string>
+    <string name="vibration_feel_beat_desc">干脆利落的点状节奏与呼吸间隙，适合鼓点与强律动</string>
+    <string name="vibration_feel_melody_title">旋律模式</string>
+    <string name="vibration_feel_melody_desc">随长音、连音与主旋律连续起伏震动，跟随响度与音高变化</string>
+    <string name="vibration_phrases">已识别旋律段：%1$d</string>
+    <string name="vibration_phrases_with_levels">已识别旋律段：%1$d（%2$d 级细微力度）</string>
 </resources>

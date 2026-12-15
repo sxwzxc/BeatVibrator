@@ -22,7 +22,8 @@ internal data class HapticEcgSample(
 
 /**
  * Evaluates the exact real-time haptic drive envelope at millisecond precision, matching the
- * timing, sensitivity filtering, duration scaling, and attack/decay curves sent to the motor.
+ * timing, sensitivity filtering, duration scaling, 10..200% overdrive gain, discrete beat
+ * attack/decay curves, and continuous melody phrase contours sent to the motor.
  */
 internal class HapticEcgSampler(
     pulses: List<VibrationPulse>,
@@ -45,7 +46,7 @@ internal class HapticEcgSampler(
             .map { pulse ->
                 pulse.copy(
                     timeMs = profile.pulseTimeMs(pulse.timeMs),
-                    durationMs = profile.scaledDurationMs(pulse.durationMs),
+                    durationMs = profile.resolvedDurationMs(pulse),
                 )
             }
             .sortedBy { it.timeMs }
@@ -63,7 +64,6 @@ internal class HapticEcgSampler(
         }
         if (activePulses.isEmpty()) return HapticEcgSample.SILENT
 
-        // Binary search for the latest pulse starting at or before timeMs, then inspect any overlapping tails.
         val lastIdx = lastStartAtOrBefore(timeMs)
         if (lastIdx < 0) return HapticEcgSample.SILENT
 
@@ -78,10 +78,10 @@ internal class HapticEcgSampler(
             val elapsed = timeMs - pulse.timeMs
             if (elapsed > maxPulseDurationMs) break
             if (elapsed in 0L..pulse.durationMs) {
-                val amp = evaluatePulseEnvelope(pulse, elapsed)
+                val (amp, sharp) = evaluatePulseState(pulse, elapsed)
                 if (amp > bestAmp) {
                     bestAmp = amp
-                    bestSharpness = pulse.sharpness
+                    bestSharpness = sharp
                     bestLevel = VibrationPulse.intensityToLevel(amp)
                     bestTexture = pulse.texture
                 }
@@ -129,7 +129,7 @@ internal class HapticEcgSampler(
             if (endSample.amplitude > peak.amplitude) peak = endSample
         }
 
-        // Also explicitly probe the peak instant of any pulse whose onset lands inside this bucket.
+        // Explicitly probe the peak instant of any discrete pulse whose onset lands inside this bucket.
         val firstInBucket = firstStartAtOrAfter(clampedStart)
         var idx = firstInBucket
         while (idx < activePulses.size && activePulses[idx].timeMs <= clampedEnd) {
@@ -143,20 +143,27 @@ internal class HapticEcgSampler(
         return peak
     }
 
-    private fun evaluatePulseEnvelope(pulse: VibrationPulse, elapsedMs: Long): Float {
+    private fun evaluatePulseState(pulse: VibrationPulse, elapsedMs: Long): Pair<Float, Float> {
+        val scaledPeak = MiHapticPatternBuilder.effectiveDrive(pulse.intensity, profile.strengthPercent)
+        val overdrive = MiHapticPatternBuilder.overdriveFactor(profile.strengthPercent)
+
+        if (pulse.isContinuousContour) {
+            val (localAmp, localSharp) = MiHapticPatternBuilder.interpolateCurve(pulse.curvePoints, elapsedMs)
+            val fullnessExponent = (1f - 0.42f * overdrive).coerceIn(0.55f, 1f)
+            val shaped = localAmp.coerceIn(0f, 1f).pow(fullnessExponent)
+            return (scaledPeak * shaped).coerceIn(0f, 1f) to localSharp
+        }
+
         val duration = pulse.durationMs.coerceAtLeast(1L)
         val progress = (elapsedMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-        val clampedIntensity = pulse.intensity.coerceIn(0.04f, 1f)
-        val clampedStrength = (profile.strengthPercent / 100f).coerceIn(0.1f, 1f)
-        val scaledPeak = (clampedIntensity.pow(1.08f) * clampedStrength).coerceIn(0.04f, 1f)
-
         val attackSharpness = pulse.attackSharpness.coerceIn(0f, 1f)
         val decayRatio = pulse.decayRatio.coerceIn(0.25f, 0.9f)
+        val fullnessExponent = (1f - 0.52f * overdrive).coerceIn(0.45f, 1f)
 
-        val shape = when {
+        val rawShape = when {
             continuousEnvelopeMode || pulse.texture == HapticTexture.SUSTAINED -> {
                 val bell = sin(PI * progress.toDouble()).toFloat().coerceAtLeast(0f)
-                bell.pow(0.75f)
+                bell.pow(0.70f)
             }
 
             pulse.texture == HapticTexture.TRANSIENT -> {
@@ -165,31 +172,35 @@ internal class HapticEcgSampler(
                     progress / attackEnd
                 } else {
                     val tail = ((progress - attackEnd) / (1f - attackEnd)).coerceIn(0f, 1f)
-                    val decayRate = 2.6f + attackSharpness * 1.4f
-                    exp((-decayRate * tail).toDouble()).toFloat() * (1f - tail * 0.12f)
+                    val decayRate = 2.2f + attackSharpness * 1.1f
+                    exp((-decayRate * tail).toDouble()).toFloat() * (1f - tail * 0.10f)
                 }
             }
 
             else -> {
-                val peakPos = ((1f - decayRatio) * 0.45f).coerceIn(0.08f, 0.30f)
+                val peakPos = ((1f - decayRatio) * 0.42f).coerceIn(0.08f, 0.28f)
                 if (progress <= peakPos) {
                     (progress / peakPos).pow(0.6f)
                 } else {
                     val tailProgress = ((progress - peakPos) / (1f - peakPos)).coerceIn(0f, 1f)
-                    val decayRate = 2.0f + (1f - decayRatio) * 1.6f
-                    exp((-decayRate * tailProgress).toDouble()).toFloat() * (1f - tailProgress * 0.08f)
+                    val decayRate = 1.65f + (1f - decayRatio) * 1.25f
+                    exp((-decayRate * tailProgress).toDouble()).toFloat() * (1f - tailProgress * 0.06f)
                 }
             }
         }
-        return (scaledPeak * shape).coerceIn(0f, 1f)
+        val shaped = if (rawShape <= 0f) 0f else rawShape.coerceIn(0f, 1f).pow(fullnessExponent)
+        return (scaledPeak * shaped).coerceIn(0f, 1f) to pulse.sharpness
     }
 
     private fun peakOffsetMs(pulse: VibrationPulse): Long {
+        if (pulse.isContinuousContour) {
+            return pulse.curvePoints.maxByOrNull { it.intensity }?.timeMs?.coerceIn(0L, pulse.durationMs) ?: 0L
+        }
         val duration = pulse.durationMs.coerceAtLeast(1L)
         val frac = when {
             continuousEnvelopeMode || pulse.texture == HapticTexture.SUSTAINED -> 0.50f
             pulse.texture == HapticTexture.TRANSIENT -> 0.14f
-            else -> ((1f - pulse.decayRatio.coerceIn(0.25f, 0.9f)) * 0.45f).coerceIn(0.08f, 0.30f)
+            else -> ((1f - pulse.decayRatio.coerceIn(0.25f, 0.9f)) * 0.42f).coerceIn(0.08f, 0.28f)
         }
         return (duration * frac).roundToInt().toLong().coerceIn(0L, duration)
     }

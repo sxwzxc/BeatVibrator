@@ -4,6 +4,8 @@ import android.net.Uri
 import com.lebaillyapp.beatvibrator.domain.FrequencyBand
 import com.lebaillyapp.beatvibrator.domain.HapticAnalysisProfile
 import com.lebaillyapp.beatvibrator.domain.HapticCandidate
+import com.lebaillyapp.beatvibrator.domain.HapticFeelMode
+import com.lebaillyapp.beatvibrator.domain.MelodyContourFrame
 import com.lebaillyapp.beatvibrator.domain.TrackHapticsAnalysisResult
 import com.lebaillyapp.beatvibrator.domain.TrackSpectrogram
 import com.lebaillyapp.beatvibrator.domain.VibrationPulse
@@ -31,20 +33,26 @@ class TrackHapticsAnalyzer @Inject constructor(
     internal suspend fun analyzeWithSpectrogram(
         uri: Uri,
         profile: HapticAnalysisProfile,
+        feelMode: HapticFeelMode = HapticFeelMode.BEAT,
     ): TrackHapticsAnalysisResult {
         val fixedBand = if (profile.isAdaptive) null else profile.band
-        return analyzeInternal(uri, fixedBand)
+        return analyzeInternal(uri, fixedBand, feelMode)
     }
 
     internal suspend fun analyze(uri: Uri, profile: HapticAnalysisProfile): List<VibrationPulse> =
         analyzeWithSpectrogram(uri, profile).pulses
 
     internal suspend fun analyze(uri: Uri, band: FrequencyBand): List<VibrationPulse> =
-        analyzeInternal(uri, band).pulses
+        analyzeInternal(uri, band, HapticFeelMode.BEAT).pulses
 
-    private suspend fun analyzeInternal(uri: Uri, fixedBand: FrequencyBand?): TrackHapticsAnalysisResult {
+    private suspend fun analyzeInternal(
+        uri: Uri,
+        fixedBand: FrequencyBand?,
+        feelMode: HapticFeelMode,
+    ): TrackHapticsAnalysisResult {
         val candidates = mutableListOf<HapticCandidate>()
         val spectrogramBuilder = SpectrogramAccumulator()
+        val melodyBuilder = if (feelMode == HapticFeelMode.MELODY) MelodyContourAccumulator() else null
         var window: SmartPcmWindow? = null
         decoder.scanAudioFile(uri) { samples, sampleRate ->
             require(sampleRate in 8_000..384_000) { "Unsupported sample rate for haptic analysis" }
@@ -53,12 +61,22 @@ class TrackHapticsAnalyzer @Inject constructor(
                 if (band.lowHz >= upper) return@scanAudioFile
                 FrequencyBand(band.lowHz, upper)
             }
-            val active = window ?: SmartPcmWindow(sampleRate, resolvedBand, candidates, spectrogramBuilder).also { window = it }
+            val active = window ?: SmartPcmWindow(
+                sampleRate = sampleRate,
+                fixedBand = resolvedBand,
+                candidates = candidates,
+                spectrogramAccumulator = spectrogramBuilder,
+                melodyAccumulator = melodyBuilder,
+            ).also { window = it }
             require(active.sampleRate == sampleRate) { "Audio sample rate changed during analysis" }
             active.append(samples)
         }
         window?.finish()
-        val pulses = postProcessing.processCandidates(candidates)
+        val pulses = if (melodyBuilder != null) {
+            postProcessing.processMelodyContour(melodyBuilder.build())
+        } else {
+            postProcessing.processCandidates(candidates)
+        }
         return TrackHapticsAnalysisResult(
             pulses = pulses,
             spectrogram = spectrogramBuilder.build(window?.sampleRate ?: 44_100),
@@ -131,11 +149,48 @@ private class SpectrogramAccumulator {
     }
 }
 
+private class MelodyContourAccumulator {
+    private val stepMs = TrackSpectrogram.DEFAULT_FRAME_STEP_MS
+    private val energyMax = ArrayList<Float>()
+    private val sharpWeighted = ArrayList<Float>()
+    private val weightTotal = ArrayList<Float>()
+    private val flatnessMax = ArrayList<Float>()
+
+    fun record(timeMs: Long, energy: Float, sharpness: Float, flatness: Float) {
+        if (timeMs < 0L || !energy.isFinite()) return
+        val index = (timeMs / stepMs).toInt()
+        if (index !in 0 until MAX_SPECTROGRAM_FRAMES) return
+        while (energyMax.size <= index) {
+            energyMax.add(0f)
+            sharpWeighted.add(0f)
+            weightTotal.add(0f)
+            flatnessMax.add(0f)
+        }
+        if (energy > energyMax[index]) energyMax[index] = energy
+        val w = energy.coerceAtLeast(1e-4f)
+        sharpWeighted[index] = sharpWeighted[index] + sharpness.coerceIn(0f, 1f) * w
+        weightTotal[index] = weightTotal[index] + w
+        if (flatness > flatnessMax[index]) flatnessMax[index] = flatness
+    }
+
+    fun build(): List<MelodyContourFrame> = List(energyMax.size) { i ->
+        val w = weightTotal[i]
+        val sharp = if (w > 1e-5f) (sharpWeighted[i] / w).coerceIn(0f, 1f) else 0.5f
+        MelodyContourFrame(
+            timeMs = i.toLong() * stepMs,
+            energy = energyMax[i],
+            sharpness = sharp,
+            flatness = flatnessMax[i],
+        )
+    }
+}
+
 private class SmartPcmWindow(
     val sampleRate: Int,
     private val fixedBand: FrequencyBand?,
     private val candidates: MutableList<HapticCandidate>,
     private val spectrogramAccumulator: SpectrogramAccumulator,
+    private val melodyAccumulator: MelodyContourAccumulator?,
 ) {
     private val engine = SmartMusicHapticsEngine(sampleRate)
     // 750 ms overlap on each side ensures the +-550 ms adaptive local median/MAD filter
@@ -175,6 +230,9 @@ private class SmartPcmWindow(
             endSample = end,
             fixedBand = fixedBand,
             onSpectrumFrame = spectrogramAccumulator::record,
+            onMelodyFrame = melodyAccumulator?.let { acc ->
+                { timeMs, energy, sharpness, flatness -> acc.record(timeMs, energy, sharpness, flatness) }
+            },
         )
     }
 }

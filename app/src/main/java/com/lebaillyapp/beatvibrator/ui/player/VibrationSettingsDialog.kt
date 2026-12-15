@@ -27,6 +27,7 @@ import com.lebaillyapp.beatvibrator.domain.FrequencyBand
 import com.lebaillyapp.beatvibrator.domain.HapticAnalysisMode
 import com.lebaillyapp.beatvibrator.domain.HapticAnalysisProfile
 import com.lebaillyapp.beatvibrator.domain.HapticCapabilities
+import com.lebaillyapp.beatvibrator.domain.HapticFeelMode
 import com.lebaillyapp.beatvibrator.domain.HapticOutputMode
 import com.lebaillyapp.beatvibrator.domain.VibrationProfile
 import kotlin.math.roundToInt
@@ -66,15 +67,25 @@ internal fun VibrationSettingsDialog(
                     )
                 }
 
+                val isMelodyMode = profile.feelMode == HapticFeelMode.MELODY
                 val status = when {
                     !supported -> stringResource(R.string.vibration_unavailable)
                     analyzedBeats == null -> null
                     analyzedBeats == 0 -> stringResource(R.string.vibration_no_beats)
+                    isMelodyMode && analyzedLevels != null && analyzedLevels > 1 ->
+                        stringResource(R.string.vibration_phrases_with_levels, analyzedBeats, analyzedLevels)
+                    isMelodyMode -> stringResource(R.string.vibration_phrases, analyzedBeats)
                     analyzedLevels != null && analyzedLevels > 1 ->
                         stringResource(R.string.vibration_beats_with_levels, analyzedBeats, analyzedLevels)
                     else -> stringResource(R.string.vibration_beats, analyzedBeats)
                 }
                 if (status != null) Text(status, style = MaterialTheme.typography.bodySmall)
+
+                FeelModeSelector(
+                    selected = profile.feelMode,
+                    enabled = waveformControlsEnabled,
+                    onSelect = { onChange(profile.copy(feelMode = it)) },
+                )
 
                 OutputModeSelector(
                     selected = profile.outputMode,
@@ -114,7 +125,7 @@ internal fun VibrationSettingsDialog(
                     label = stringResource(R.string.vibration_length),
                     value = profile.lengthPercent,
                     range = VibrationProfile.lengthRange,
-                    enabled = waveformControlsEnabled,
+                    enabled = waveformControlsEnabled && profile.feelMode == HapticFeelMode.BEAT,
                 ) { onChange(profile.copy(lengthPercent = it)) }
 
                 VibrationSlider(
@@ -149,6 +160,34 @@ internal fun VibrationSettingsDialog(
         },
         confirmButton = { TextButton(onClose) { Text(stringResource(R.string.vibration_done)) } },
     )
+}
+
+@Composable
+private fun FeelModeSelector(
+    selected: HapticFeelMode,
+    enabled: Boolean,
+    onSelect: (HapticFeelMode) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = stringResource(R.string.vibration_feel_mode),
+            style = MaterialTheme.typography.labelLarge,
+        )
+        OutputModeOption(
+            title = stringResource(R.string.vibration_feel_beat_title),
+            subtitle = stringResource(R.string.vibration_feel_beat_desc),
+            selected = selected == HapticFeelMode.BEAT,
+            enabled = enabled,
+            onClick = { onSelect(HapticFeelMode.BEAT) },
+        )
+        OutputModeOption(
+            title = stringResource(R.string.vibration_feel_melody_title),
+            subtitle = stringResource(R.string.vibration_feel_melody_desc),
+            selected = selected == HapticFeelMode.MELODY,
+            enabled = enabled,
+            onClick = { onSelect(HapticFeelMode.MELODY) },
+        )
+    }
 }
 
 @Composable

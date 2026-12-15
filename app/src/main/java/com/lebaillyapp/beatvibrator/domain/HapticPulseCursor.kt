@@ -15,7 +15,14 @@ internal class HapticPulseCursor(
             val lateness = positionMs - pulse.timeMs
             val remaining = pulse.durationMs - lateness
             if (lateness <= 40L && remaining > 0L) {
-                due = pulse.copy(durationMs = remaining)
+                val shiftedCurve = if (lateness > 0L && pulse.isContinuousContour) {
+                    pulse.curvePoints.map { pt ->
+                        pt.copy(timeMs = (pt.timeMs - lateness).coerceIn(0L, remaining))
+                    }
+                } else {
+                    pulse.curvePoints
+                }
+                due = pulse.copy(durationMs = remaining, curvePoints = shiftedCurve)
             }
         }
         return due

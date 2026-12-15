@@ -60,4 +60,11 @@
     <string name="telemetry_view_spectrogram">Spectrogram comparison</string>
     <string name="telemetry_view_bars">Live frequency bars</string>
     <string name="telemetry_view_ecg_only">ECG only</string>
+    <string name="vibration_feel_mode">Vibration style</string>
+    <string name="vibration_feel_beat_title">Beat mode</string>
+    <string name="vibration_feel_beat_desc">Crisp rhythmic hits with clean separation for drums and grooves</string>
+    <string name="vibration_feel_melody_title">Melody mode</string>
+    <string name="vibration_feel_melody_desc">Continuous flowing vibration following sustained notes, vocals, and legato contours</string>
+    <string name="vibration_phrases">Detected melody phrases: %1$d</string>
+    <string name="vibration_phrases_with_levels">Detected melody phrases: %1$d (%2$d dynamic levels)</string>
 </resources>

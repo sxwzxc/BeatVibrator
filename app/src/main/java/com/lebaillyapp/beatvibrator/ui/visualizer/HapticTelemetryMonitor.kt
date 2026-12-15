@@ -59,6 +59,7 @@ import com.lebaillyapp.beatvibrator.R
 import com.lebaillyapp.beatvibrator.domain.HapticAnalysisMode
 import com.lebaillyapp.beatvibrator.domain.HapticAnalysisProfile
 import com.lebaillyapp.beatvibrator.domain.HapticCapabilities
+import com.lebaillyapp.beatvibrator.domain.HapticFeelMode
 import com.lebaillyapp.beatvibrator.domain.HapticEcgSample
 import com.lebaillyapp.beatvibrator.domain.HapticEcgSampler
 import com.lebaillyapp.beatvibrator.domain.HapticOutputMode
@@ -131,13 +132,20 @@ internal fun HapticTelemetryMonitor(
         sampler.sampleAt(livePositionMs)
     }
 
+    val feelLabel = stringResource(
+        if (profile.feelMode == HapticFeelMode.MELODY) {
+            R.string.vibration_feel_melody_title
+        } else {
+            R.string.vibration_feel_beat_title
+        },
+    )
     val modeTag = when {
         !profile.enabled -> stringResource(R.string.telemetry_mode_muted)
         profile.outputMode == HapticOutputMode.AUDIO_COUPLED && capabilities.usesHardwareAudioCoupledPath ->
             stringResource(R.string.telemetry_mode_audio_hal)
         profile.outputMode == HapticOutputMode.MIHAPTIC_WAVEFORM && capabilities.miHapticAvailable ->
-            stringResource(R.string.telemetry_mode_mihaptic)
-        else -> stringResource(R.string.telemetry_mode_waveform)
+            "${stringResource(R.string.telemetry_mode_mihaptic)} · $feelLabel"
+        else -> "${stringResource(R.string.telemetry_mode_waveform)} · $feelLabel"
     }
 
     Column(

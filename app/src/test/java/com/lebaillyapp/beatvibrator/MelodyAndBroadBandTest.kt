@@ -5,6 +5,8 @@ import com.lebaillyapp.beatvibrator.domain.HapticAnalysisMode
 import com.lebaillyapp.beatvibrator.domain.HapticCapabilities
 import com.lebaillyapp.beatvibrator.domain.HapticEcgSampler
 import com.lebaillyapp.beatvibrator.domain.HapticFeelMode
+import com.lebaillyapp.beatvibrator.domain.HapticCurvePoint
+import com.lebaillyapp.beatvibrator.domain.HapticPulseCursor
 import com.lebaillyapp.beatvibrator.domain.HapticTexture
 import com.lebaillyapp.beatvibrator.domain.MelodyContourFrame
 import com.lebaillyapp.beatvibrator.domain.MiHapticPatternBuilder
@@ -13,6 +15,9 @@ import com.lebaillyapp.beatvibrator.domain.VibrationPulse
 import com.lebaillyapp.beatvibrator.domain.dsp.SmartMusicHapticsEngine
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -140,13 +145,17 @@ class MelodyAndBroadBandTest {
             mainPhrase.curvePoints.last().sharpness > mainPhrase.curvePoints.first().sharpness + 0.12f,
         )
 
-        // HE 1.0 JSON must remain spec-compliant (<= 16 curve points, starting and ending at Intensity 0).
+        // HE 1.0 JSON must remain strictly spec-compliant (<= 16 non-overlapping events, exactly 4 Curve points each).
         val heJson = MiHapticPatternBuilder.buildPulseHeJson(mainPhrase, strengthPercent = 140)
         assertTrue(heJson.contains("\"Type\":\"continuous\""))
-        assertTrue(heJson.contains("\"Curve\":[{\"Time\":0,\"Intensity\":0,"))
-        assertTrue(heJson.contains("{\"Time\":${mainPhrase.durationMs},\"Intensity\":0,"))
-        val curvePointsCount = Regex("\"Time\":").findAll(heJson).count()
-        assertTrue("HE curve point count must be in 3..16, got $curvePointsCount", curvePointsCount in 3..16)
+        val heEventCount = Regex("\"Event\":").findAll(heJson).count()
+        assertTrue("HE event count must be in 1..16, got $heEventCount", heEventCount in 1..16)
+        val curves = Regex("\"Curve\":\\[(.*?)\\]").findAll(heJson).toList()
+        assertEquals(heEventCount, curves.size)
+        for (curveMatch in curves) {
+            val pts = Regex("\"Time\":").findAll(curveMatch.groupValues[1]).count()
+            assertEquals("Each HE 1.0 continuous Curve must have exactly 4 points", 4, pts)
+        }
 
         // Android waveform must span the full continuous duration smoothly.
         val envelope = MiHapticPatternBuilder.buildWaveformEnvelope(mainPhrase, strengthPercent = 140)
@@ -178,5 +187,76 @@ class MelodyAndBroadBandTest {
             val endOfCurrent = phrases[i].timeMs + phrases[i].durationMs
             assertEquals("Expected seamless handoff at chunk $i", phrases[i + 1].timeMs, endOfCurrent)
         }
+    }
+
+    @Test
+    fun ecgSamplerStreamsContinuous20msWaveformChunksMatchingTheWave() {
+        val melody = VibrationPulse(
+            timeMs = 500L,
+            intensity = 0.85f,
+            durationMs = 1_000L,
+            sharpness = 0.6f,
+            texture = HapticTexture.SUSTAINED,
+            curvePoints = listOf(
+                HapticCurvePoint(0L, 0.30f, 0.4f),
+                HapticCurvePoint(500L, 1.00f, 0.7f),
+                HapticCurvePoint(1_000L, 0.25f, 0.5f),
+            ),
+        )
+        val sampler = HapticEcgSampler(
+            pulses = listOf(melody),
+            profile = VibrationProfile(audioDelayMs = 0, strengthPercent = 120, feelMode = HapticFeelMode.MELODY),
+            capabilities = HapticCapabilities(miHapticAvailable = false),
+        )
+
+        // Before phrase starts -> silent null chunk.
+        assertNull(sampler.sampleWaveformChunk(startMs = 0L, stepMs = 20L, stepCount = 20))
+
+        // Inside the continuous melody phrase -> every 20 ms step stays actively driven and swells up.
+        val chunk = sampler.sampleWaveformChunk(startMs = 520L, stepMs = 20L, stepCount = 24)
+        assertNotNull(chunk)
+        val amps = chunk!!.amplitudes
+        assertEquals(24, amps.size)
+        assertTrue("Expected all 24 steps inside legato phrase active", amps.all { it >= 18 })
+        assertTrue("Expected rising crescendo (${amps.last()} > ${amps.first()})", amps.last() > amps.first())
+    }
+
+    @Test
+    fun pulseCursorPicksUpMidPhraseContinuousMelodyInsteadOfSkipping() {
+        val melody = VibrationPulse(
+            timeMs = 1_000L,
+            intensity = 0.80f,
+            durationMs = 1_200L,
+            texture = HapticTexture.SUSTAINED,
+            curvePoints = listOf(
+                HapticCurvePoint(0L, 0.4f, 0.4f),
+                HapticCurvePoint(600L, 1.0f, 0.7f),
+                HapticCurvePoint(1_200L, 0.3f, 0.5f),
+            ),
+        )
+        // Start playback / resume right inside the active melody phrase at 1300 ms.
+        val cursor = HapticPulseCursor(listOf(melody), startMs = 1_300L)
+        val resumed = cursor.advance(1_300L)
+        assertNotNull("Cursor must immediately pick up an in-progress continuous melody", resumed)
+        assertEquals(900L, resumed!!.durationMs)
+        assertEquals(0L, resumed.curvePoints.first().timeMs)
+        assertEquals(900L, resumed.curvePoints.last().timeMs)
+    }
+
+    @Test
+    fun audioCoupledHardwarePathRequiresAudioHalHapticPlaybackSupport() {
+        val generatorWithoutHalRouting = HapticCapabilities(
+            audioHapticPlaybackSupported = false,
+            hapticGeneratorAvailable = true,
+            trackHasHapticChannels = false,
+        )
+        assertFalse(generatorWithoutHalRouting.usesHardwareAudioCoupledPath)
+
+        val generatorWithHalRouting = HapticCapabilities(
+            audioHapticPlaybackSupported = true,
+            hapticGeneratorAvailable = true,
+            trackHasHapticChannels = false,
+        )
+        assertTrue(generatorWithHalRouting.usesHardwareAudioCoupledPath)
     }
 }

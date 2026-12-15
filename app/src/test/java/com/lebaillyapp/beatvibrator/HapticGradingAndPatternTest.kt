@@ -112,6 +112,19 @@ class HapticGradingAndPatternTest {
 
     @Test
     fun miHapticHeJsonMatchesOfficialSpecConstraints() {
+        val tap = VibrationPulse(
+            timeMs = 200L,
+            intensity = 0.65f,
+            durationMs = 26L,
+            sharpness = 0.85f,
+            attackSharpness = 0.90f,
+            texture = HapticTexture.TRANSIENT,
+        )
+        val tapJson = MiHapticPatternBuilder.buildPulseHeJson(tap, strengthPercent = 100)
+        assertTrue(tapJson.contains("\"Version\":1"))
+        assertTrue(tapJson.contains("\"Type\":\"transient\""))
+        assertEquals(1, Regex("\"Event\":").findAll(tapJson).count())
+
         val punch = VibrationPulse(
             timeMs = 500L,
             intensity = 0.78f,
@@ -124,17 +137,18 @@ class HapticGradingAndPatternTest {
         val heJson = MiHapticPatternBuilder.buildPulseHeJson(punch, strengthPercent = 100)
 
         assertTrue(heJson.contains("\"Version\":1"))
-        assertTrue(heJson.contains("\"Type\":\"transient\""))
         assertTrue(heJson.contains("\"Type\":\"continuous\""))
         assertTrue(heJson.contains("\"Curve\":[{\"Time\":0,\"Intensity\":0,"))
         assertTrue(heJson.contains("{\"Time\":110,\"Intensity\":0,"))
-        // Official MiHaptic spec allows at most 16 events per HE payload.
-        val eventCount = Regex("\"Event\":").findAll(heJson).count()
-        assertTrue("Event count must be in 1..16, got $eventCount", eventCount in 1..16)
+        // Strict HE 1.0: single non-overlapping event with exactly 4 Curve control points.
+        assertEquals(1, Regex("\"Event\":").findAll(heJson).count())
+        assertEquals(4, Regex("\"Time\":").findAll(heJson).count())
 
         val previewJson = MiHapticPatternBuilder.buildPreviewHeJson(strengthPercent = 90)
         val previewEvents = Regex("\"Event\":").findAll(previewJson).count()
         assertTrue("Preview event count must be in 1..16, got $previewEvents", previewEvents in 1..16)
+        val previewRelTimes = Regex("\"RelativeTime\":(\\d+)").findAll(previewJson).map { it.groupValues[1].toInt() }.toList()
+        assertEquals("Preview events must have strictly distinct non-overlapping RelativeTime", previewRelTimes.size, previewRelTimes.distinct().size)
     }
 
     @Test

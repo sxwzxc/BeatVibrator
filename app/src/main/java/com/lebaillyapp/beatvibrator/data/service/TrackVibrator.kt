@@ -7,6 +7,9 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.annotation.MainThread
+import com.lebaillyapp.beatvibrator.domain.HapticCapabilities
+import com.lebaillyapp.beatvibrator.domain.HapticEcgSampler
+import com.lebaillyapp.beatvibrator.domain.HapticFeelMode
 import com.lebaillyapp.beatvibrator.domain.HapticOutputMode
 import com.lebaillyapp.beatvibrator.domain.HapticPulseCursor
 import com.lebaillyapp.beatvibrator.domain.HapticTexture
@@ -41,6 +44,94 @@ class TrackVibrator @Inject constructor(
         continuousFallback: Boolean = false,
     ) {
         val vibrator = motor ?: return
+        val hasContinuousPhrases = profile.feelMode == HapticFeelMode.MELODY ||
+            continuousFallback ||
+            pulses.any { it.isContinuousContour }
+
+        if (hasContinuousPhrases && vibrator.hasAmplitudeControl()) {
+            // Stream 20 ms amplitude waveforms directly from the exact ECG sampler so continuous
+            // melody waves follow every rise, hold, swell, and fade 1-to-1 without HE 1.0 4-point caps.
+            followContinuousWaveform(vibrator, pulses, profile, position)
+            return
+        }
+
+        followDiscreteBeats(vibrator, pulses, profile, position, continuousFallback)
+    }
+
+    @MainThread
+    private suspend fun followContinuousWaveform(
+        vibrator: Vibrator,
+        pulses: List<VibrationPulse>,
+        profile: VibrationProfile,
+        position: () -> Long?,
+    ) {
+        // Clear any lingering Xiaomi DynamicEffect lock so Android AIDL createWaveform runs freely.
+        miHaptic.stop()
+
+        val sampler = HapticEcgSampler(
+            pulses = pulses,
+            profile = profile,
+            capabilities = HapticCapabilities(miHapticAvailable = false),
+        )
+        val stepMs = 20L
+        val chunkSteps = 24 // 480 ms waveform chunk (80 ms safety margin over 400 ms handoff cadence)
+        val cadenceMs = 400L
+
+        try {
+            var nextHandoffMs: Long? = null
+            while (true) {
+                val now = position()
+                if (now == null) {
+                    vibrator.cancel()
+                    nextHandoffMs = null
+                    delay(12L)
+                    continue
+                }
+
+                val target = nextHandoffMs
+                if (target != null) {
+                    val remaining = target - now
+                    if (remaining > cadenceMs + 120L || remaining < -120L) {
+                        // Playback jumped (seek or discontinuity); cancel and re-sync immediately.
+                        vibrator.cancel()
+                        nextHandoffMs = null
+                    } else if (remaining > 0L) {
+                        delay(remaining.coerceIn(4L, 16L))
+                        continue
+                    }
+                }
+
+                val chunk = sampler.sampleWaveformChunk(now, stepMs = stepMs, stepCount = chunkSteps)
+                if (chunk != null) {
+                    // Directly hand off to the next 480 ms waveform without cancel() to avoid brake clicks.
+                    vibrateEffect(vibrator, VibrationEffect.createWaveform(chunk.timings, chunk.amplitudes, -1))
+                    nextHandoffMs = now + cadenceMs
+                    delay(16L)
+                } else {
+                    nextHandoffMs = null
+                    val nextActive = sampler.nextActiveStartMs(now)
+                    if (nextActive == null) {
+                        delay(25L)
+                    } else {
+                        delay((nextActive - now).coerceIn(6L, 25L))
+                    }
+                }
+            }
+        } catch (_: SecurityException) {
+            // System restrictions on vibration should never stop audio playback.
+        } finally {
+            cancel()
+        }
+    }
+
+    @MainThread
+    private suspend fun followDiscreteBeats(
+        vibrator: Vibrator,
+        pulses: List<VibrationPulse>,
+        profile: VibrationProfile,
+        position: () -> Long?,
+        continuousFallback: Boolean,
+    ) {
         val threshold = profile.sensitivityThreshold()
         val adjusted = pulses.asSequence().filter { it.intensity >= threshold }.map { pulse ->
             pulse.copy(
@@ -81,10 +172,18 @@ class TrackVibrator @Inject constructor(
     internal fun preview(profile: VibrationProfile) {
         val vibrator = motor ?: return
         try {
+            // For continuous Melody preview, use smooth multi-step waveform matching real Melody playback.
+            if (profile.feelMode == HapticFeelMode.MELODY && vibrator.hasAmplitudeControl()) {
+                miHaptic.stop()
+                val envelope = MiHapticPatternBuilder.buildPreviewEnvelope(profile.strengthPercent, profile.feelMode)
+                vibrateEffect(vibrator, VibrationEffect.createWaveform(envelope.timings, envelope.amplitudes, -1))
+                return
+            }
             if (profile.outputMode == HapticOutputMode.MIHAPTIC_WAVEFORM && miHaptic.available) {
                 val heJson = MiHapticPatternBuilder.buildPreviewHeJson(profile.strengthPercent, profile.feelMode)
                 if (miHaptic.playHeJson(heJson)) return
             }
+            miHaptic.stop()
             if (vibrator.hasAmplitudeControl()) {
                 val envelope = MiHapticPatternBuilder.buildPreviewEnvelope(profile.strengthPercent, profile.feelMode)
                 vibrateEffect(vibrator, VibrationEffect.createWaveform(envelope.timings, envelope.amplitudes, -1))
@@ -102,13 +201,14 @@ class TrackVibrator @Inject constructor(
         profile: VibrationProfile,
         continuousFallback: Boolean,
     ) {
-        if (!continuousFallback && profile.outputMode == HapticOutputMode.MIHAPTIC_WAVEFORM && miHaptic.available) {
+        if (!continuousFallback && !pulse.isContinuousContour && profile.outputMode == HapticOutputMode.MIHAPTIC_WAVEFORM && miHaptic.available) {
             val heJson = MiHapticPatternBuilder.buildPulseHeJson(pulse, profile.strengthPercent)
             if (miHaptic.playHeJson(heJson)) return
         }
 
-        // Only use light hardware UI primitives for short discrete beat taps at normal strength;
-        // continuous melody phrases and >110% overdrive use full-torque multi-step waveforms.
+        // Release any active Xiaomi DynamicEffect lock before issuing standard Vibrator calls.
+        miHaptic.stop()
+
         if (
             !continuousFallback &&
             !pulse.isContinuousContour &&

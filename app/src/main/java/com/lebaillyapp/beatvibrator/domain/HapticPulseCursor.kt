@@ -5,7 +5,7 @@ internal class HapticPulseCursor(
     startMs: Long,
     allowOpeningBeat: Boolean = false,
 ) {
-    private var index = firstAtOrAfter(if (allowOpeningBeat && startMs in 0L..40L) 0L else startMs)
+    private var index = resolveInitialIndex(startMs, allowOpeningBeat)
     val nextTimeMs: Long? get() = pulses.getOrNull(index)?.timeMs
 
     fun advance(positionMs: Long): VibrationPulse? {
@@ -14,18 +14,54 @@ internal class HapticPulseCursor(
             val pulse = pulses[index++]
             val lateness = positionMs - pulse.timeMs
             val remaining = pulse.durationMs - lateness
-            if (lateness <= 40L && remaining > 0L) {
-                val shiftedCurve = if (lateness > 0L && pulse.isContinuousContour) {
-                    pulse.curvePoints.map { pt ->
-                        pt.copy(timeMs = (pt.timeMs - lateness).coerceIn(0L, remaining))
+            if (pulse.isContinuousContour) {
+                // Continuous melody phrases stay valid anywhere inside their active span.
+                if (remaining >= 40L) {
+                    val slicedCurve = if (lateness > 0L) {
+                        sliceCurveFrom(pulse.curvePoints, lateness, remaining)
+                    } else {
+                        pulse.curvePoints
                     }
-                } else {
-                    pulse.curvePoints
+                    due = pulse.copy(durationMs = remaining, curvePoints = slicedCurve)
                 }
-                due = pulse.copy(durationMs = remaining, curvePoints = shiftedCurve)
+            } else if (lateness <= 40L && remaining > 0L) {
+                due = pulse.copy(durationMs = remaining)
             }
         }
         return due
+    }
+
+    private fun resolveInitialIndex(startMs: Long, allowOpeningBeat: Boolean): Int {
+        val target = if (allowOpeningBeat && startMs in 0L..40L) 0L else startMs
+        val firstAfter = firstAtOrAfter(target)
+        // If playback starts or resumes in the middle of a continuous melody phrase, pick it up immediately.
+        if (firstAfter > 0) {
+            val prev = pulses[firstAfter - 1]
+            if (prev.isContinuousContour && target < prev.timeMs + prev.durationMs - 40L) {
+                return firstAfter - 1
+            }
+        }
+        return firstAfter
+    }
+
+    private fun sliceCurveFrom(
+        points: List<HapticCurvePoint>,
+        offsetMs: Long,
+        remainingMs: Long,
+    ): List<HapticCurvePoint> {
+        val (startAmp, startSharp) = MiHapticPatternBuilder.interpolateCurve(points, offsetMs)
+        val result = mutableListOf(HapticCurvePoint(0L, startAmp, startSharp))
+        for (pt in points) {
+            if (pt.timeMs > offsetMs) {
+                val shifted = (pt.timeMs - offsetMs).coerceIn(1L, remainingMs)
+                result += pt.copy(timeMs = shifted)
+            }
+        }
+        if (result.last().timeMs < remainingMs) {
+            val (endAmp, endSharp) = MiHapticPatternBuilder.interpolateCurve(points, offsetMs + remainingMs)
+            result += HapticCurvePoint(remainingMs, endAmp, endSharp)
+        }
+        return result
     }
 
     private fun firstAtOrAfter(positionMs: Long): Int {

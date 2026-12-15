@@ -22,7 +22,11 @@ internal data class HapticCapabilities(
     val hapticGeneratorAvailable: Boolean = false,
     val trackHasHapticChannels: Boolean = false,
 ) {
-    /** True when the Android Audio HAL directly drives the vibrator in AUDIO_COUPLED mode. */
+    /**
+     * True only when the Android Audio HAL actually routes haptic channels to the vibrator
+     * (`AudioManager.isHapticPlaybackSupported()`), plus either an embedded OGG haptic stream
+     * or `HapticGenerator` is available.
+     */
     val usesHardwareAudioCoupledPath: Boolean
-        get() = (trackHasHapticChannels && audioHapticPlaybackSupported) || hapticGeneratorAvailable
+        get() = audioHapticPlaybackSupported && (trackHasHapticChannels || hapticGeneratorAvailable)
 }

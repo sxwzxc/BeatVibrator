@@ -16,6 +16,7 @@ import javax.inject.Singleton
 @Singleton
 class MiHapticEngine @Inject constructor() {
     private enum class StartSignature {
+        ATOMIC_EFFECT,
         LOOP_INTERVAL_AMPLITUDE,
         LOOP_ONLY,
         NO_ARGS,
@@ -24,13 +25,15 @@ class MiHapticEngine @Inject constructor() {
 
     private data class ReflectionHandle(
         val createEffect: Method,
-        val playerConstructor: Constructor<*>,
+        val defaultConstructor: Constructor<*>?,
+        val effectConstructor: Constructor<*>?,
         val startMethod: Method,
         val startSignature: StartSignature,
         val stopMethod: Method?,
     )
 
     private val handle: ReflectionHandle? = probeHandle()
+    private var reusablePlayer: Any? = null
     private var activePlayer: Any? = null
 
     val available: Boolean
@@ -39,24 +42,36 @@ class MiHapticEngine @Inject constructor() {
     fun playHeJson(heJson: String): Boolean {
         val currentHandle = handle ?: return false
         return try {
-            stop()
             val dynamicEffect = currentHandle.createEffect.invoke(null, heJson) ?: return false
-            val player = currentHandle.playerConstructor.newInstance(dynamicEffect) ?: return false
-            when (currentHandle.startSignature) {
-                StartSignature.LOOP_INTERVAL_AMPLITUDE ->
-                    currentHandle.startMethod.invoke(player, 1, 0, 255)
-                StartSignature.LOOP_ONLY ->
-                    currentHandle.startMethod.invoke(player, 1)
-                StartSignature.NO_ARGS ->
-                    currentHandle.startMethod.invoke(player)
-                StartSignature.LOOP_INTERVAL_AMPLITUDE_FREQ ->
-                    currentHandle.startMethod.invoke(player, 1, 0, 255, 0)
+            if (currentHandle.startSignature == StartSignature.ATOMIC_EFFECT && currentHandle.defaultConstructor != null) {
+                val player = reusablePlayer ?: currentHandle.defaultConstructor.newInstance().also {
+                    reusablePlayer = it
+                }
+                currentHandle.startMethod.invoke(player, dynamicEffect)
+                activePlayer = player
+                true
+            } else {
+                stop()
+                val ctor = currentHandle.effectConstructor ?: return false
+                val player = ctor.newInstance(dynamicEffect) ?: return false
+                when (currentHandle.startSignature) {
+                    StartSignature.LOOP_INTERVAL_AMPLITUDE ->
+                        currentHandle.startMethod.invoke(player, 1, 0, 255)
+                    StartSignature.LOOP_ONLY ->
+                        currentHandle.startMethod.invoke(player, 1)
+                    StartSignature.NO_ARGS ->
+                        currentHandle.startMethod.invoke(player)
+                    StartSignature.LOOP_INTERVAL_AMPLITUDE_FREQ ->
+                        currentHandle.startMethod.invoke(player, 1, 0, 255, 0)
+                    StartSignature.ATOMIC_EFFECT -> return false
+                }
+                activePlayer = player
+                true
             }
-            activePlayer = player
-            true
         } catch (error: Throwable) {
             Log.w(TAG, "MiHaptic HE playback failed: ${error.javaClass.simpleName}")
             activePlayer = null
+            reusablePlayer = null
             false
         }
     }
@@ -82,12 +97,15 @@ class MiHapticEngine @Inject constructor() {
             null
         } else {
             val createEffect = effectClass.getMethod("create", String::class.java)
-            val constructor = playerClass.getConstructor(effectClass)
-            val (startMethod, signature) = resolveStartMethod(playerClass) ?: return null
+            val defaultCtor = runCatching { playerClass.getConstructor() }.getOrNull()
+            val effectCtor = runCatching { playerClass.getConstructor(effectClass) }.getOrNull()
+            val (startMethod, signature) = resolveStartMethod(playerClass, effectClass, defaultCtor != null)
+                ?: return null
             val stopMethod = runCatching { playerClass.getMethod("stop") }.getOrNull()
             ReflectionHandle(
                 createEffect = createEffect,
-                playerConstructor = constructor,
+                defaultConstructor = defaultCtor,
+                effectConstructor = effectCtor,
                 startMethod = startMethod,
                 startSignature = signature,
                 stopMethod = stopMethod,
@@ -97,7 +115,17 @@ class MiHapticEngine @Inject constructor() {
         null
     }
 
-    private fun resolveStartMethod(playerClass: Class<*>): Pair<Method, StartSignature>? {
+    private fun resolveStartMethod(
+        playerClass: Class<*>,
+        effectClass: Class<*>,
+        hasDefaultConstructor: Boolean,
+    ): Pair<Method, StartSignature>? {
+        if (hasDefaultConstructor) {
+            runCatching {
+                playerClass.getMethod("start", effectClass)
+            }.getOrNull()?.let { return it to StartSignature.ATOMIC_EFFECT }
+        }
+
         runCatching {
             playerClass.getMethod("start", Int::class.java, Int::class.java, Int::class.java)
         }.getOrNull()?.let { return it to StartSignature.LOOP_INTERVAL_AMPLITUDE }

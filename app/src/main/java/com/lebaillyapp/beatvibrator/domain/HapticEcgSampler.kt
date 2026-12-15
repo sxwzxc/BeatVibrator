@@ -143,6 +143,43 @@ internal class HapticEcgSampler(
         return peak
     }
 
+    /**
+     * Samples a continuous [WaveformEnvelope] directly from the exact ECG curve starting at [startMs],
+     * guaranteeing 1-to-1 physical motor fidelity with the displayed ECG wave.
+     * Returns null when the entire chunk is silent so the motor can rest cleanly.
+     */
+    fun sampleWaveformChunk(
+        startMs: Long,
+        stepMs: Long = 20L,
+        stepCount: Int = 24,
+    ): WaveformEnvelope? {
+        if (!profile.enabled || stepCount <= 0 || stepMs <= 0L) return null
+        val timings = LongArray(stepCount) { stepMs }
+        val amplitudes = IntArray(stepCount)
+        var anyActive = false
+
+        for (i in 0 until stepCount) {
+            val t0 = startMs + i * stepMs
+            val t1 = t0 + stepMs
+            val amp = sampleBucketPeak(t0, t1).amplitude
+            if (amp > 0.025f) {
+                // Keep active motor steps above LRA mechanical stiction floor (>= 18) while preserving 18..255 dynamics.
+                amplitudes[i] = (18f + amp.coerceIn(0f, 1f) * 237f).roundToInt().coerceIn(18, 255)
+                anyActive = true
+            } else {
+                amplitudes[i] = 0
+            }
+        }
+        return if (anyActive) WaveformEnvelope(timings, amplitudes) else null
+    }
+
+    /** Returns the next timestamp at or after [fromMs] where an active pulse begins, or null if none remain. */
+    fun nextActiveStartMs(fromMs: Long): Long? {
+        if (!profile.enabled || activePulses.isEmpty()) return null
+        val idx = firstStartAtOrAfter(fromMs)
+        return activePulses.getOrNull(idx)?.timeMs
+    }
+
     private fun evaluatePulseState(pulse: VibrationPulse, elapsedMs: Long): Pair<Float, Float> {
         val scaledPeak = MiHapticPatternBuilder.effectiveDrive(pulse.intensity, profile.strengthPercent)
         val overdrive = MiHapticPatternBuilder.overdriveFactor(profile.strengthPercent)

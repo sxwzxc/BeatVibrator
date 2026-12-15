@@ -1,0 +1,12 @@
+---
+description: Bump BeatVibrator versions as three-part numbers and update the changelog
+alwaysApply: true
+---
+
+# Version numbers
+
+`versionName` in `app/build.gradle.kts` uses three parts: `major.minor.patch`, for example `1.1.1`.
+
+When a commit includes a version bump and the user does not name which part to raise, increment only the patch number. Also increment `versionCode` by 1. Add a matching section at the top of `CHANGELOG.md`.
+
+Raise the minor or major number only when the user explicitly asks for that part.

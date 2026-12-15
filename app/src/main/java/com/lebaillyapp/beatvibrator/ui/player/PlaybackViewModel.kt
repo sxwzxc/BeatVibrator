@@ -96,9 +96,15 @@ class PlaybackViewModel @Inject constructor(
     internal val trackSpectrogram = trackHaptics
         .map { it.spectrogram }
         .stateIn(viewModelScope, SharingStarted.Eagerly, TrackSpectrogram.EMPTY)
-    internal val detectedBeats = trackHaptics.map { it.pulses.size }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
-    internal val detectedLevels = trackHaptics
-        .map { state -> state.pulses.map { it.level }.distinct().size }
+    private val activePulses = combine(trackHaptics, _vibration) { state, profile ->
+        val threshold = profile.sensitivityThreshold()
+        state.pulses.filter { it.intensity >= threshold }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    internal val detectedBeats = activePulses
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+    internal val detectedLevels = activePulses
+        .map { pulses -> pulses.map { it.level }.distinct().size }
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
     internal val hapticCapabilities = trackHaptics
         .map { state -> buildCapabilities(state.hasEmbeddedHaptics) }

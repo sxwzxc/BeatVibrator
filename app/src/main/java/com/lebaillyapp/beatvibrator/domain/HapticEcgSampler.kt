@@ -34,6 +34,8 @@ internal class HapticEcgSampler(
     private val directAudioHalMode: Boolean =
         profile.outputMode == HapticOutputMode.AUDIO_COUPLED && capabilities.usesHardwareAudioCoupledPath
 
+    private val intensityThreshold: Float = profile.sensitivityThreshold()
+
     private val continuousEnvelopeMode: Boolean =
         profile.outputMode == HapticOutputMode.AUDIO_COUPLED && !capabilities.usesHardwareAudioCoupledPath
 
@@ -163,8 +165,8 @@ internal class HapticEcgSampler(
             val t1 = t0 + stepMs
             val amp = sampleBucketPeak(t0, t1).amplitude
             if (amp > 0.025f) {
-                // Keep active motor steps above LRA mechanical stiction floor (>= 18) while preserving 18..255 dynamics.
-                amplitudes[i] = (18f + amp.coerceIn(0f, 1f) * 237f).roundToInt().coerceIn(18, 255)
+                // Keep active motor steps just above LRA stiction (>= 12) so soft log-curve taps stay whisper-light.
+                amplitudes[i] = (12f + amp.coerceIn(0f, 1f) * 243f).roundToInt().coerceIn(12, 255)
                 anyActive = true
             } else {
                 amplitudes[i] = 0
@@ -181,15 +183,21 @@ internal class HapticEcgSampler(
     }
 
     private fun evaluatePulseState(pulse: VibrationPulse, elapsedMs: Long): Pair<Float, Float> {
-        val scaledPeak = MiHapticPatternBuilder.effectiveDrive(pulse.intensity, profile.strengthPercent)
-        val overdrive = MiHapticPatternBuilder.overdriveFactor(profile.strengthPercent)
-
         if (pulse.isContinuousContour) {
             val (localAmp, localSharp) = MiHapticPatternBuilder.interpolateCurve(pulse.curvePoints, elapsedMs)
-            val fullnessExponent = (1f - 0.42f * overdrive).coerceIn(0.55f, 1f)
-            val shaped = localAmp.coerceIn(0f, 1f).pow(fullnessExponent)
-            return (scaledPeak * shaped).coerceIn(0f, 1f) to localSharp
+            val instantIntensity = (pulse.intensity * localAmp).coerceIn(0f, 1f)
+            // Enforce sensitivity threshold point-by-point along the continuous melody wave so
+            // lower sensitivity silences quiet valleys and only triggers when music exceeds the gate.
+            if (instantIntensity < intensityThreshold) {
+                return 0f to localSharp
+            }
+            val gateRamp = ((instantIntensity - intensityThreshold) / 0.045f).coerceIn(0.25f, 1f)
+            val drive = MiHapticPatternBuilder.effectiveDrive(instantIntensity, profile.strengthPercent, profile.responseCurve) * gateRamp
+            return drive.coerceIn(0f, 1f) to localSharp
         }
+
+        val scaledPeak = MiHapticPatternBuilder.effectiveDrive(pulse.intensity, profile.strengthPercent, profile.responseCurve)
+        val overdrive = MiHapticPatternBuilder.overdriveFactor(profile.strengthPercent)
 
         val duration = pulse.durationMs.coerceAtLeast(1L)
         val progress = (elapsedMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)

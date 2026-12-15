@@ -7,6 +7,7 @@ import com.lebaillyapp.beatvibrator.domain.HapticEcgSampler
 import com.lebaillyapp.beatvibrator.domain.HapticFeelMode
 import com.lebaillyapp.beatvibrator.domain.HapticCurvePoint
 import com.lebaillyapp.beatvibrator.domain.HapticPulseCursor
+import com.lebaillyapp.beatvibrator.domain.HapticResponseCurve
 import com.lebaillyapp.beatvibrator.domain.HapticTexture
 import com.lebaillyapp.beatvibrator.domain.MelodyContourFrame
 import com.lebaillyapp.beatvibrator.domain.MiHapticPatternBuilder
@@ -60,7 +61,7 @@ class MelodyAndBroadBandTest {
     fun overdriveStrengthUpTo200PercentBoostsDriveAndEnvelopePower() {
         val midDrive100 = MiHapticPatternBuilder.effectiveDrive(0.45f, 100)
         val midDrive200 = MiHapticPatternBuilder.effectiveDrive(0.45f, 200)
-        assertTrue("Expected 200% drive ($midDrive200) >> 100% drive ($midDrive100)", midDrive200 > midDrive100 + 0.30f)
+        assertTrue("Expected 200% drive ($midDrive200) >> 100% drive ($midDrive100)", midDrive200 > midDrive100 * 1.85f)
 
         val punch = VibrationPulse(
             timeMs = 500L,
@@ -79,12 +80,12 @@ class MelodyAndBroadBandTest {
 
         val sampler100 = HapticEcgSampler(
             listOf(punch),
-            VibrationProfile(audioDelayMs = 0, strengthPercent = 100),
+            VibrationProfile(strengthPercent = 100),
             HapticCapabilities(miHapticAvailable = true),
         )
         val sampler200 = HapticEcgSampler(
             listOf(punch),
-            VibrationProfile(audioDelayMs = 0, strengthPercent = 200),
+            VibrationProfile(strengthPercent = 200),
             HapticCapabilities(miHapticAvailable = true),
         )
         val midTail100 = sampler100.sampleAt(555L).amplitude
@@ -165,7 +166,7 @@ class MelodyAndBroadBandTest {
         // ECG sampler must stay continuously active right through the middle of the legato phrase.
         val sampler = HapticEcgSampler(
             phrases,
-            VibrationProfile(audioDelayMs = 0, strengthPercent = 120, feelMode = HapticFeelMode.MELODY),
+            VibrationProfile(strengthPercent = 120, feelMode = HapticFeelMode.MELODY),
             HapticCapabilities(miHapticAvailable = true),
         )
         assertTrue("Expected continuous mid-phrase ECG output", sampler.sampleAt(1_000L).amplitude > 0.35f)
@@ -205,7 +206,7 @@ class MelodyAndBroadBandTest {
         )
         val sampler = HapticEcgSampler(
             pulses = listOf(melody),
-            profile = VibrationProfile(audioDelayMs = 0, strengthPercent = 120, feelMode = HapticFeelMode.MELODY),
+            profile = VibrationProfile(strengthPercent = 120, feelMode = HapticFeelMode.MELODY),
             capabilities = HapticCapabilities(miHapticAvailable = false),
         )
 
@@ -217,7 +218,7 @@ class MelodyAndBroadBandTest {
         assertNotNull(chunk)
         val amps = chunk!!.amplitudes
         assertEquals(24, amps.size)
-        assertTrue("Expected all 24 steps inside legato phrase active", amps.all { it >= 18 })
+        assertTrue("Expected all 24 steps inside legato phrase active", amps.all { it >= 12 })
         assertTrue("Expected rising crescendo (${amps.last()} > ${amps.first()})", amps.last() > amps.first())
     }
 
@@ -241,6 +242,21 @@ class MelodyAndBroadBandTest {
         assertEquals(900L, resumed!!.durationMs)
         assertEquals(0L, resumed.curvePoints.first().timeMs)
         assertEquals(900L, resumed.curvePoints.last().timeMs)
+    }
+
+    @Test
+    fun logarithmicCurveCreatesDramaticallyWiderLowToHighContrastThanLinear() {
+        val logLow = MiHapticPatternBuilder.effectiveDrive(0.25f, 100, HapticResponseCurve.LOGARITHMIC)
+        val logHigh = MiHapticPatternBuilder.effectiveDrive(0.95f, 100, HapticResponseCurve.LOGARITHMIC)
+        val linLow = MiHapticPatternBuilder.effectiveDrive(0.25f, 100, HapticResponseCurve.LINEAR)
+        val linHigh = MiHapticPatternBuilder.effectiveDrive(0.95f, 100, HapticResponseCurve.LINEAR)
+
+        val logRatio = logHigh / logLow
+        val linRatio = linHigh / linLow
+
+        assertTrue("Expected log contrast ($logRatio) > 2x linear contrast ($linRatio)", logRatio > linRatio * 2.0f)
+        assertEquals(1.0f, MiHapticPatternBuilder.effectiveDrive(1.0f, 100, HapticResponseCurve.LOGARITHMIC), 1e-4f)
+        assertEquals(1.0f, MiHapticPatternBuilder.effectiveDrive(1.0f, 100, HapticResponseCurve.LINEAR), 1e-4f)
     }
 
     @Test

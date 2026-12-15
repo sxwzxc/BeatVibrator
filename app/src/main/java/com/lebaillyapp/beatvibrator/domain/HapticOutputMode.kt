@@ -16,6 +16,17 @@ internal enum class HapticFeelMode {
     MELODY,
 }
 
+internal enum class HapticResponseCurve {
+    /**
+     * Perceptual audio-taper logarithmic curve matching Weber-Fechner tactile perception:
+     * soft passages stay whisper-light while loud beats hit with dramatic full-power contrast.
+     */
+    LOGARITHMIC,
+
+    /** Direct proportional intensity mapping with fuller presence on quieter beats. */
+    LINEAR,
+}
+
 internal data class HapticCapabilities(
     val miHapticAvailable: Boolean = false,
     val audioHapticPlaybackSupported: Boolean = false,

@@ -63,6 +63,7 @@ import com.lebaillyapp.beatvibrator.domain.HapticFeelMode
 import com.lebaillyapp.beatvibrator.domain.HapticEcgSample
 import com.lebaillyapp.beatvibrator.domain.HapticEcgSampler
 import com.lebaillyapp.beatvibrator.domain.HapticOutputMode
+import com.lebaillyapp.beatvibrator.domain.MiHapticPatternBuilder
 import com.lebaillyapp.beatvibrator.domain.TrackSpectrogram
 import com.lebaillyapp.beatvibrator.domain.VibrationProfile
 import com.lebaillyapp.beatvibrator.domain.VibrationPulse
@@ -171,10 +172,23 @@ internal fun HapticTelemetryMonitor(
                 .background(PanelBg)
                 .padding(horizontal = 6.dp, vertical = 6.dp),
         ) {
+            val showGateLine = profile.enabled &&
+                profile.sensitivityPercent < 100 &&
+                !(profile.outputMode == HapticOutputMode.AUDIO_COUPLED && capabilities.usesHardwareAudioCoupledPath)
+            val gateDriveHeight = if (showGateLine) {
+                MiHapticPatternBuilder.effectiveDrive(
+                    profile.sensitivityThreshold(),
+                    profile.strengthPercent,
+                    profile.responseCurve,
+                )
+            } else {
+                null
+            }
             HapticEcgCanvas(
                 sampler = sampler,
                 nowMs = livePositionMs,
                 currentSample = currentSample,
+                gateDriveHeight = gateDriveHeight,
                 modifier = Modifier.fillMaxSize(),
             )
             EcgAxisLabels(
@@ -329,6 +343,7 @@ private fun HapticEcgCanvas(
     sampler: HapticEcgSampler,
     nowMs: Long,
     currentSample: HapticEcgSample,
+    gateDriveHeight: Float?,
     modifier: Modifier = Modifier,
 ) {
     val pastPath = remember { Path() }
@@ -367,6 +382,18 @@ private fun HapticEcgCanvas(
             end = Offset(w, baselineY),
             strokeWidth = 1.dp.toPx(),
         )
+
+        // Subtle sensitivity trigger-gate reference line showing the minimum intensity needed to vibrate.
+        if (gateDriveHeight != null && gateDriveHeight > 0.02f) {
+            val gateY = baselineY - (gateDriveHeight.coerceIn(0f, 1f) * plotHeight)
+            drawLine(
+                color = AccentAmber.copy(alpha = 0.55f),
+                start = Offset(0f, gateY),
+                end = Offset(w, gateY),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = dashEffect,
+            )
+        }
 
         // Vertical 1-second time markers aligned to real track seconds.
         val firstGridSec = ((windowStartMs / 1000L) * 1000L) + 1000L

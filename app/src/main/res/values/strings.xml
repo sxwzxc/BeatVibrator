@@ -37,7 +37,6 @@
     <string name="vibration_sensitivity">Sensitivity</string>
     <string name="vibration_length">Pulse length</string>
     <string name="vibration_timing">Sync offset</string>
-    <string name="vibration_audio_delay">Audio delay</string>
     <string name="vibration_preview">Test vibration</string>
     <string name="vibration_reset">Reset</string>
     <string name="vibration_done">Done</string>
@@ -47,7 +46,6 @@
     <string name="vibration_beats">Detected beats: %1$d</string>
     <string name="vibration_beats_with_levels">Detected beats: %1$d (%2$d dynamic levels)</string>
     <string name="vibration_ms">%1$+d ms</string>
-    <string name="vibration_audio_delay_ms">%1$d ms</string>
     <string name="vibration_percent">%1$d%%</string>
     <string name="telemetry_ecg_label">HAPTIC ECG</string>
     <string name="telemetry_spectrogram_label">SPECTRUM</string>
@@ -67,4 +65,9 @@
     <string name="vibration_feel_melody_desc">Continuous flowing vibration following sustained notes, vocals, and legato contours</string>
     <string name="vibration_phrases">Detected melody phrases: %1$d</string>
     <string name="vibration_phrases_with_levels">Detected melody phrases: %1$d (%2$d dynamic levels)</string>
+    <string name="vibration_curve_mode">Intensity curve</string>
+    <string name="vibration_curve_log_title">Logarithmic</string>
+    <string name="vibration_curve_log_desc">Perceptual audio-taper curve: whisper-soft lows with dramatic peak punch</string>
+    <string name="vibration_curve_linear_title">Linear</string>
+    <string name="vibration_curve_linear_desc">Direct proportional output with fuller presence on quieter beats</string>
 </resources>

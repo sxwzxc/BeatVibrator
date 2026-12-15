@@ -37,7 +37,6 @@
     <string name="vibration_sensitivity">触发灵敏度</string>
     <string name="vibration_length">脉冲时长</string>
     <string name="vibration_timing">同步微调</string>
-    <string name="vibration_audio_delay">音频延迟补偿</string>
     <string name="vibration_preview">分级试震</string>
     <string name="vibration_reset">恢复默认</string>
     <string name="vibration_done">完成</string>
@@ -47,7 +46,6 @@
     <string name="vibration_beats">已识别节拍：%1$d</string>
     <string name="vibration_beats_with_levels">已识别节拍：%1$d（%2$d 级细微力度）</string>
     <string name="vibration_ms">%1$+d ms</string>
-    <string name="vibration_audio_delay_ms">%1$d ms</string>
     <string name="vibration_percent">%1$d%%</string>
     <string name="telemetry_ecg_label">震感心电图</string>
     <string name="telemetry_spectrogram_label">同步频谱图</string>
@@ -67,4 +65,9 @@
     <string name="vibration_feel_melody_desc">随长音、连音与主旋律连续起伏震动，跟随响度与音高变化</string>
     <string name="vibration_phrases">已识别旋律段：%1$d</string>
     <string name="vibration_phrases_with_levels">已识别旋律段：%1$d（%2$d 级细微力度）</string>
+    <string name="vibration_curve_mode">震感曲线</string>
+    <string name="vibration_curve_log_title">对数</string>
+    <string name="vibration_curve_log_desc">符合人手感知的对数曲线：轻音细腻克制、强音冲击分明</string>
+    <string name="vibration_curve_linear_title">线性</string>
+    <string name="vibration_curve_linear_desc">按比例直出，轻弱节拍也能保持较明显震感</string>
 </resources>

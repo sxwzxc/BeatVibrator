@@ -2,6 +2,7 @@ package com.lebaillyapp.beatvibrator.ui.player
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -12,10 +13,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -29,6 +34,7 @@ import com.lebaillyapp.beatvibrator.domain.HapticAnalysisProfile
 import com.lebaillyapp.beatvibrator.domain.HapticCapabilities
 import com.lebaillyapp.beatvibrator.domain.HapticFeelMode
 import com.lebaillyapp.beatvibrator.domain.HapticOutputMode
+import com.lebaillyapp.beatvibrator.domain.HapticResponseCurve
 import com.lebaillyapp.beatvibrator.domain.VibrationProfile
 import kotlin.math.roundToInt
 
@@ -46,6 +52,7 @@ internal fun VibrationSettingsDialog(
     onPreview: () -> Unit,
     onClose: () -> Unit,
 ) {
+    val defaults = VibrationProfile.DEFAULT
     val enabled = supported && profile.enabled
     val directHardwareAudioMode =
         profile.outputMode == HapticOutputMode.AUDIO_COUPLED && capabilities.usesHardwareAudioCoupledPath
@@ -104,9 +111,16 @@ internal fun VibrationSettingsDialog(
 
                 AnalysisSettings(analysis, waveformControlsEnabled, onAnalysisChange)
 
+                ResponseCurveSelector(
+                    selected = profile.responseCurve,
+                    enabled = waveformControlsEnabled && (adjustableStrength || capabilities.miHapticAvailable),
+                    onSelect = { onChange(profile.copy(responseCurve = it)) },
+                )
+
                 VibrationSlider(
                     label = stringResource(R.string.vibration_strength),
                     value = profile.strengthPercent,
+                    defaultValue = defaults.strengthPercent,
                     range = VibrationProfile.strengthRange,
                     enabled = waveformControlsEnabled && (adjustableStrength || capabilities.miHapticAvailable),
                 ) { onChange(profile.copy(strengthPercent = it)) }
@@ -117,6 +131,7 @@ internal fun VibrationSettingsDialog(
                 VibrationSlider(
                     label = stringResource(R.string.vibration_sensitivity),
                     value = profile.sensitivityPercent,
+                    defaultValue = defaults.sensitivityPercent,
                     range = VibrationProfile.sensitivityRange,
                     enabled = waveformControlsEnabled,
                 ) { onChange(profile.copy(sensitivityPercent = it)) }
@@ -124,21 +139,15 @@ internal fun VibrationSettingsDialog(
                 VibrationSlider(
                     label = stringResource(R.string.vibration_length),
                     value = profile.lengthPercent,
+                    defaultValue = defaults.lengthPercent,
                     range = VibrationProfile.lengthRange,
                     enabled = waveformControlsEnabled && profile.feelMode == HapticFeelMode.BEAT,
                 ) { onChange(profile.copy(lengthPercent = it)) }
 
                 VibrationSlider(
-                    label = stringResource(R.string.vibration_audio_delay),
-                    value = profile.audioDelayMs,
-                    range = VibrationProfile.audioDelayRange,
-                    enabled = waveformControlsEnabled,
-                    valueFormat = R.string.vibration_audio_delay_ms,
-                ) { onChange(profile.copy(audioDelayMs = it)) }
-
-                VibrationSlider(
                     label = stringResource(R.string.vibration_timing),
                     value = profile.timingMs,
+                    defaultValue = defaults.timingMs,
                     range = VibrationProfile.timingRange,
                     enabled = waveformControlsEnabled,
                     valueFormat = R.string.vibration_ms,
@@ -191,6 +200,91 @@ private fun FeelModeSelector(
 }
 
 @Composable
+private fun ResponseCurveSelector(
+    selected: HapticResponseCurve,
+    enabled: Boolean,
+    onSelect: (HapticResponseCurve) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = stringResource(R.string.vibration_curve_mode),
+            style = MaterialTheme.typography.labelLarge,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CurveOptionChip(
+                title = stringResource(R.string.vibration_curve_log_title),
+                selected = selected == HapticResponseCurve.LOGARITHMIC,
+                enabled = enabled,
+                onClick = { onSelect(HapticResponseCurve.LOGARITHMIC) },
+                modifier = Modifier.weight(1f),
+            )
+            CurveOptionChip(
+                title = stringResource(R.string.vibration_curve_linear_title),
+                selected = selected == HapticResponseCurve.LINEAR,
+                enabled = enabled,
+                onClick = { onSelect(HapticResponseCurve.LINEAR) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Text(
+            text = stringResource(
+                if (selected == HapticResponseCurve.LOGARITHMIC) {
+                    R.string.vibration_curve_log_desc
+                } else {
+                    R.string.vibration_curve_linear_desc
+                },
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun CurveOptionChip(
+    title: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = if (enabled) 0.65f else 0.25f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 0.28f else 0.14f)
+    }
+    val borderColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .heightIn(min = 42.dp)
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = Role.RadioButton,
+                onClick = onClick,
+            ),
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(text = title, style = MaterialTheme.typography.titleSmall)
+        }
+    }
+}
+
+@Composable
 private fun OutputModeSelector(
     selected: HapticOutputMode,
     capabilities: HapticCapabilities,
@@ -222,7 +316,7 @@ private fun OutputModeSelector(
             when {
                 capabilities.trackHasHapticChannels && capabilities.audioHapticPlaybackSupported ->
                     R.string.vibration_output_audio_ogg_ready
-                capabilities.hapticGeneratorAvailable ->
+                capabilities.audioHapticPlaybackSupported && capabilities.hapticGeneratorAvailable ->
                     R.string.vibration_output_audio_generator_ready
                 capabilities.audioHapticPlaybackSupported ->
                     R.string.vibration_output_audio_unmuted_fallback
@@ -391,22 +485,89 @@ private val HapticAnalysisMode.label: Int
 private fun VibrationSlider(
     label: String,
     value: Int,
+    defaultValue: Int,
     range: IntRange,
     enabled: Boolean,
     @StringRes valueFormat: Int = R.string.vibration_percent,
     onChange: (Int) -> Unit,
 ) {
+    val latestOnChange by rememberUpdatedState(onChange)
+    val valueColor = if (enabled && value != defaultValue) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
     Column {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(enabled, defaultValue) {
+                    if (!enabled) return@pointerInput
+                    detectTapGestures(onDoubleTap = { latestOnChange(defaultValue) })
+                },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text(label, Modifier.weight(1f))
-            Text(stringResource(valueFormat, value))
+            Text(stringResource(valueFormat, value), color = valueColor)
         }
-        Slider(
-            value = value.toFloat(),
-            onValueChange = { onChange(it.roundToInt()) },
-            valueRange = range.first.toFloat()..range.last.toFloat(),
-            enabled = enabled,
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
-        )
+        // Observe taps in the Initial pass without consuming events so dragging stays untouched
+        // while double-tapping directly on the slider track reliably resets to defaultValue.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(enabled, defaultValue) {
+                    if (!enabled) return@pointerInput
+                    val slop = viewConfiguration.touchSlop
+                    val doubleTapWindow = viewConfiguration.doubleTapTimeoutMillis
+                    var lastTapTime = 0L
+                    var lastTapPos = Offset.Zero
+
+                    awaitPointerEventScope {
+                        while (true) {
+                            val downEvent = awaitPointerEvent(PointerEventPass.Initial)
+                            val down = downEvent.changes.firstOrNull { it.pressed && !it.previousPressed } ?: continue
+                            val downTime = down.uptimeMillis
+                            val downPos = down.position
+                            var movedTooFar = false
+
+                            while (true) {
+                                val nextEvent = awaitPointerEvent(PointerEventPass.Initial)
+                                val tracked = nextEvent.changes.firstOrNull { it.id == down.id } ?: break
+                                if ((tracked.position - downPos).getDistance() > slop) {
+                                    movedTooFar = true
+                                }
+                                if (!tracked.pressed) {
+                                    val upTime = tracked.uptimeMillis
+                                    val isTap = !movedTooFar && (upTime - downTime) <= 260L
+                                    if (isTap) {
+                                        val isDoubleTap = lastTapTime > 0L &&
+                                            (upTime - lastTapTime) <= doubleTapWindow &&
+                                            (tracked.position - lastTapPos).getDistance() <= slop * 2.5f
+                                        if (isDoubleTap) {
+                                            lastTapTime = 0L
+                                            latestOnChange(defaultValue)
+                                        } else {
+                                            lastTapTime = upTime
+                                            lastTapPos = tracked.position
+                                        }
+                                    } else {
+                                        lastTapTime = 0L
+                                    }
+                                    break
+                                }
+                            }
+                        }
+                    }
+                },
+        ) {
+            Slider(
+                value = value.toFloat(),
+                onValueChange = { latestOnChange(it.roundToInt()) },
+                valueRange = range.first.toFloat()..range.last.toFloat(),
+                enabled = enabled,
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+            )
+        }
     }
 }

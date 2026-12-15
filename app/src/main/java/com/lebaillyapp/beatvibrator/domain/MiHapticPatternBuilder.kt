@@ -401,35 +401,120 @@ internal object MiHapticPatternBuilder {
         return WaveformEnvelope(timings = timings, amplitudes = amplitudes)
     }
 
+    /**
+     * Builds a dual-modulated (amplitude + PWM duty-cycle + kinetic pulse-width) beat waveform.
+     *
+     * Even on OEM Vibrator HALs (such as certain Xiaomi/Awinic paths) that compress or ignore
+     * `setAmplitude` during `createWaveform`, modulating both the kinetic duration and the
+     * ON/OFF PWM duty-cycle produces unmistakable, 10x+ physical contrast between gentle taps
+     * and full-power drops.
+     */
+    fun buildPhysicalBeatWaveform(
+        pulse: VibrationPulse,
+        strengthPercent: Int,
+        responseCurve: HapticResponseCurve = HapticResponseCurve.LOGARITHMIC,
+    ): WaveformEnvelope {
+        if (pulse.isContinuousContour) {
+            return buildContinuousMelodyEnvelope(pulse, strengthPercent, responseCurve)
+        }
+
+        val drive = effectiveDrive(pulse.intensity, strengthPercent, responseCurve)
+        val overdrive = overdriveFactor(strengthPercent)
+
+        // Scale physical kinetic duration with drive: gentle hits stay brief & feathery, loud hits ring full.
+        val durationScale = (0.28f + 0.72f * drive.pow(0.75f)).coerceIn(0.28f, 1f)
+        val targetMs = (pulse.durationMs * durationScale * (1f + 0.15f * overdrive))
+            .roundToInt()
+            .toLong()
+            .coerceIn(8L, 380L)
+        val peakAmp = (16f + drive * 239f).roundToInt().coerceIn(16, 255)
+
+        // Very gentle hits -> single ultra-short crisp micro-impulse (LRA reaches only low partial excursion).
+        if (drive < 0.22f || targetMs <= 18L) {
+            val impulseMs = (5L + (drive * 32f).roundToInt().toLong()).coerceIn(5L, targetMs.coerceAtLeast(6L))
+            return WaveformEnvelope(
+                timings = longArrayOf(impulseMs),
+                amplitudes = intArrayOf(peakAmp),
+            )
+        }
+
+        // Strong / full-power hits -> continuous 100% duty-cycle attack + full body + decaying tail.
+        if (drive >= 0.78f) {
+            val attackMs = (targetMs * 0.25f).roundToInt().toLong().coerceIn(10L, 32L)
+            val bodyMs = (targetMs * 0.45f).roundToInt().toLong().coerceIn(14L, 140L)
+            val tailMs = (targetMs - attackMs - bodyMs).coerceAtLeast(10L)
+            val bodyAmp = (peakAmp * (0.86f + 0.14f * overdrive)).roundToInt().coerceIn(24, 255)
+            val tailAmp = (peakAmp * (0.45f + 0.25f * overdrive)).roundToInt().coerceIn(16, 255)
+            return WaveformEnvelope(
+                timings = longArrayOf(attackMs, bodyMs, tailMs),
+                amplitudes = intArrayOf(peakAmp, bodyAmp, tailAmp),
+            )
+        }
+
+        // Medium hits -> PWM-chopped kinetic envelope (partial duty-cycle ON/OFF frames) so perceived
+        // vibration energy scales smoothly and distinctly between gentle and strong on every LRA HAL.
+        val frameMs = 24L
+        val frameCount = (targetMs / frameMs).toInt().coerceIn(1, 14)
+        val timingsList = ArrayList<Long>(frameCount * 2)
+        val ampsList = ArrayList<Int>(frameCount * 2)
+
+        for (i in 0 until frameCount) {
+            val progress = i.toFloat() / frameCount.coerceAtLeast(1)
+            val decay = exp((-1.35 * progress)).toFloat()
+            val localDrive = (drive * decay).coerceIn(0.05f, 1f)
+            val duty = (0.18f + 0.80f * localDrive.pow(1.05f)).coerceIn(0.18f, 0.96f)
+            val onMs = (frameMs * duty).roundToInt().toLong().coerceIn(5L, frameMs)
+            val offMs = frameMs - onMs
+            val amp = (16f + localDrive * 239f).roundToInt().coerceIn(16, 255)
+            timingsList += onMs
+            ampsList += amp
+            if (offMs > 0L && i < frameCount - 1) {
+                timingsList += offMs
+                ampsList += 0
+            }
+        }
+        return WaveformEnvelope(timingsList.toLongArray(), ampsList.toIntArray())
+    }
+
     fun buildPreviewEnvelope(
         strengthPercent: Int,
         feelMode: HapticFeelMode = HapticFeelMode.BEAT,
         responseCurve: HapticResponseCurve = HapticResponseCurve.LOGARITHMIC,
     ): WaveformEnvelope {
         if (feelMode == HapticFeelMode.MELODY) {
-            val curve = floatArrayOf(0.20f, 0.34f, 0.50f, 0.68f, 0.86f, 1.0f, 0.90f, 0.74f, 0.56f, 0.40f, 0.26f, 0.16f)
-            return WaveformEnvelope(
-                timings = LongArray(curve.size) { 55L },
-                amplitudes = IntArray(curve.size) { i ->
-                    val d = effectiveDrive(curve[i], strengthPercent, responseCurve)
-                    (12f + d * 243f).roundToInt().coerceIn(12, 255)
-                },
-            )
+            val curve = floatArrayOf(0.18f, 0.30f, 0.46f, 0.65f, 0.85f, 1.0f, 1.0f, 0.88f, 0.68f, 0.48f, 0.30f, 0.16f)
+            val frameMs = 56L
+            val timingsList = ArrayList<Long>(curve.size * 2)
+            val ampsList = ArrayList<Int>(curve.size * 2)
+            for (x in curve) {
+                val d = effectiveDrive(x, strengthPercent, responseCurve)
+                val amp = (16f + d * 239f).roundToInt().coerceIn(16, 255)
+                val duty = if (d >= 0.85f) 1.0f else (0.14f + 0.86f * d.pow(1.15f)).coerceIn(0.14f, 1.0f)
+                val onMs = (frameMs * duty).roundToInt().toLong().coerceIn(5L, frameMs)
+                val offMs = frameMs - onMs
+                timingsList += onMs
+                ampsList += amp
+                if (offMs > 0L) {
+                    timingsList += offMs
+                    ampsList += 0
+                }
+            }
+            return WaveformEnvelope(timingsList.toLongArray(), ampsList.toIntArray())
         }
 
-        val light = (effectiveDrive(0.25f, strengthPercent, responseCurve) * 255f).roundToInt().coerceIn(14, 255)
-        val mid = (effectiveDrive(0.60f, strengthPercent, responseCurve) * 255f).roundToInt().coerceIn(24, 255)
-        val heavy = (effectiveDrive(1.00f, strengthPercent, responseCurve) * 255f).roundToInt().coerceIn(40, 255)
+        val light = (16f + effectiveDrive(0.22f, strengthPercent, responseCurve) * 239f).roundToInt().coerceIn(16, 255)
+        val mid = (16f + effectiveDrive(0.58f, strengthPercent, responseCurve) * 239f).roundToInt().coerceIn(24, 255)
+        val heavy = (16f + effectiveDrive(1.00f, strengthPercent, responseCurve) * 239f).roundToInt().coerceIn(48, 255)
         return WaveformEnvelope(
             timings = longArrayOf(
-                14L, 14L, 120L,
-                16L, 22L, 24L, 20L, 115L,
-                20L, 28L, 32L, 34L, 30L,
+                7L, 175L,
+                14L, 10L, 12L, 12L, 10L, 155L,
+                32L, 58L, 52L, 34L,
             ),
             amplitudes = intArrayOf(
-                light, (light * 0.48f).roundToInt().coerceAtLeast(8), 0,
-                mid, (mid * 0.88f).roundToInt().coerceAtLeast(10), (mid * 0.58f).roundToInt().coerceAtLeast(8), (mid * 0.26f).roundToInt().coerceAtLeast(6), 0,
-                heavy, (heavy * 0.94f).roundToInt().coerceAtLeast(14), (heavy * 0.72f).roundToInt().coerceAtLeast(12), (heavy * 0.44f).roundToInt().coerceAtLeast(10), (heavy * 0.18f).roundToInt().coerceAtLeast(8),
+                light, 0,
+                mid, 0, (mid * 0.82f).roundToInt().coerceAtLeast(16), 0, (mid * 0.55f).roundToInt().coerceAtLeast(16), 0,
+                heavy, heavy, (heavy * 0.84f).roundToInt().coerceAtLeast(24), (heavy * 0.48f).roundToInt().coerceAtLeast(16),
             ),
         )
     }

@@ -12,6 +12,7 @@ import com.lebaillyapp.beatvibrator.domain.VibrationPulse
 import com.lebaillyapp.beatvibrator.domain.dsp.AnalysisResult
 import com.lebaillyapp.beatvibrator.domain.dsp.SmartMusicHapticsEngine
 import javax.inject.Inject
+import javax.inject.Singleton
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -26,6 +27,7 @@ private const val ABS_MIN_SHARPNESS_HZ = 35f
 private const val ABS_MAX_SHARPNESS_HZ = 4_000f
 private const val MAX_SPECTROGRAM_FRAMES = 72_000
 
+@Singleton
 class TrackHapticsAnalyzer @Inject constructor(
     private val decoder: AudioProcessorService,
     private val postProcessing: PostProcessingService,

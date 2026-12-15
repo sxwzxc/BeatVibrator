@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.2
+
+- Keep vibration running with background and lock-screen playback through the media session.
+- Keep the CPU awake during local playback so audio and haptics continue while the screen is off.
+
 ## 1.1.1
 
 - Add a logarithmic or linear intensity curve. The logarithmic curve keeps quiet passages light and gives loud beats more contrast.

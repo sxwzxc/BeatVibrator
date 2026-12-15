@@ -138,6 +138,7 @@ class AudioPlaybackService @Inject constructor(
                 true,
             )
             setHandleAudioBecomingNoisy(true)
+            setWakeMode(C.WAKE_MODE_LOCAL)
             addListener(playerListener)
             addAnalyticsListener(analyticsListener)
             activeAudioSessionId = audioSessionId

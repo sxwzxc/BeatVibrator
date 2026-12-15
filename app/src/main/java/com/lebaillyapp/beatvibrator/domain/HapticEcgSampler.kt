@@ -146,33 +146,61 @@ internal class HapticEcgSampler(
     }
 
     /**
-     * Samples a continuous [WaveformEnvelope] directly from the exact ECG curve starting at [startMs],
-     * guaranteeing 1-to-1 physical motor fidelity with the displayed ECG wave.
+     * Samples a dual-modulated (amplitude + PWM ON/OFF duty-cycle) [WaveformEnvelope] directly
+     * from the exact ECG curve starting at [startMs].
+     *
+     * Combining amplitude scaling with physical LRA ON-time duty-cycle ensures unmistakable
+     * gentle-vs-strong contrast even on OEM Vibrator HALs (such as Xiaomi/Awinic paths) that
+     * compress or ignore `setAmplitude` during continuous `createWaveform` steps.
      * Returns null when the entire chunk is silent so the motor can rest cleanly.
      */
     fun sampleWaveformChunk(
         startMs: Long,
-        stepMs: Long = 20L,
-        stepCount: Int = 24,
+        stepMs: Long = 28L,
+        stepCount: Int = 18,
     ): WaveformEnvelope? {
         if (!profile.enabled || stepCount <= 0 || stepMs <= 0L) return null
-        val timings = LongArray(stepCount) { stepMs }
-        val amplitudes = IntArray(stepCount)
+        val timingsList = ArrayList<Long>(stepCount * 2)
+        val ampsList = ArrayList<Int>(stepCount * 2)
         var anyActive = false
+
+        fun appendSegment(durationMs: Long, amplitude: Int) {
+            if (durationMs <= 0L) return
+            if (ampsList.isNotEmpty() && ampsList[ampsList.lastIndex] == amplitude) {
+                timingsList[timingsList.lastIndex] = timingsList[timingsList.lastIndex] + durationMs
+            } else {
+                timingsList += durationMs
+                ampsList += amplitude
+            }
+        }
 
         for (i in 0 until stepCount) {
             val t0 = startMs + i * stepMs
             val t1 = t0 + stepMs
-            val amp = sampleBucketPeak(t0, t1).amplitude
-            if (amp > 0.025f) {
-                // Keep active motor steps just above LRA stiction (>= 12) so soft log-curve taps stay whisper-light.
-                amplitudes[i] = (12f + amp.coerceIn(0f, 1f) * 243f).roundToInt().coerceIn(12, 255)
+            val drive = sampleBucketPeak(t0, t1).amplitude
+            if (drive > 0.025f) {
                 anyActive = true
+                val amp = (16f + drive.coerceIn(0f, 1f) * 239f).roundToInt().coerceIn(16, 255)
+                // Gentle waves use short partial-cycle ON impulses + brake gaps; strong peaks hold 100% ON.
+                val duty = if (drive >= 0.86f) {
+                    1.0f
+                } else {
+                    (0.14f + 0.86f * drive.pow(1.15f)).coerceIn(0.14f, 1.0f)
+                }
+                val onMs = (stepMs * duty).roundToInt().toLong().coerceIn(4L, stepMs)
+                val offMs = stepMs - onMs
+                appendSegment(onMs, amp)
+                if (offMs > 0L) appendSegment(offMs, 0)
             } else {
-                amplitudes[i] = 0
+                appendSegment(stepMs, 0)
             }
         }
-        return if (anyActive) WaveformEnvelope(timings, amplitudes) else null
+
+        return if (anyActive) {
+            WaveformEnvelope(timingsList.toLongArray(), ampsList.toIntArray())
+        } else {
+            null
+        }
     }
 
     /** Returns the next timestamp at or after [fromMs] where an active pulse begins, or null if none remain. */

@@ -191,35 +191,58 @@ class MelodyAndBroadBandTest {
     }
 
     @Test
-    fun ecgSamplerStreamsContinuous20msWaveformChunksMatchingTheWave() {
+    fun ecgSamplerStreamsDualModulatedPwmChunksWithHugeGentleVsStrongContrast() {
         val melody = VibrationPulse(
             timeMs = 500L,
-            intensity = 0.85f,
-            durationMs = 1_000L,
+            intensity = 0.96f,
+            durationMs = 1_200L,
             sharpness = 0.6f,
             texture = HapticTexture.SUSTAINED,
             curvePoints = listOf(
-                HapticCurvePoint(0L, 0.30f, 0.4f),
-                HapticCurvePoint(500L, 1.00f, 0.7f),
-                HapticCurvePoint(1_000L, 0.25f, 0.5f),
+                HapticCurvePoint(0L, 0.25f, 0.4f),
+                HapticCurvePoint(600L, 1.00f, 0.7f),
+                HapticCurvePoint(1_200L, 0.25f, 0.4f),
             ),
         )
         val sampler = HapticEcgSampler(
             pulses = listOf(melody),
-            profile = VibrationProfile(strengthPercent = 120, feelMode = HapticFeelMode.MELODY),
+            profile = VibrationProfile(strengthPercent = 100, feelMode = HapticFeelMode.MELODY),
             capabilities = HapticCapabilities(miHapticAvailable = false),
         )
 
         // Before phrase starts -> silent null chunk.
-        assertNull(sampler.sampleWaveformChunk(startMs = 0L, stepMs = 20L, stepCount = 20))
+        assertNull(sampler.sampleWaveformChunk(startMs = 0L, stepMs = 28L, stepCount = 18))
 
-        // Inside the continuous melody phrase -> every 20 ms step stays actively driven and swells up.
-        val chunk = sampler.sampleWaveformChunk(startMs = 520L, stepMs = 20L, stepCount = 24)
-        assertNotNull(chunk)
-        val amps = chunk!!.amplitudes
-        assertEquals(24, amps.size)
-        assertTrue("Expected all 24 steps inside legato phrase active", amps.all { it >= 12 })
-        assertTrue("Expected rising crescendo (${amps.last()} > ${amps.first()})", amps.last() > amps.first())
+        // Compare soft opening chunk (500..780 ms) vs loud peak chunk (960..1240 ms).
+        val softChunk = sampler.sampleWaveformChunk(startMs = 500L, stepMs = 28L, stepCount = 10)!!
+        val peakChunk = sampler.sampleWaveformChunk(startMs = 960L, stepMs = 28L, stepCount = 10)!!
+
+        assertEquals(280L, softChunk.timings.sum())
+        assertEquals(280L, peakChunk.timings.sum())
+
+        // Even ignoring amplitude (pure PWM ON-time duty cycle), peak must drive far more kinetic time than soft.
+        val softOnMs = softChunk.timings.indices.filter { softChunk.amplitudes[it] > 0 }.sumOf { softChunk.timings[it] }
+        val peakOnMs = peakChunk.timings.indices.filter { peakChunk.amplitudes[it] > 0 }.sumOf { peakChunk.timings[it] }
+        assertTrue("Expected peak duty ($peakOnMs ms) > 2x soft duty ($softOnMs ms)", peakOnMs > softOnMs * 2L)
+
+        // Combined amplitude x ON-time physical power should show massive contrast (> 6x).
+        val softPower = softChunk.timings.indices.sumOf { softChunk.timings[it] * softChunk.amplitudes[it].toLong() }
+        val peakPower = peakChunk.timings.indices.sumOf { peakChunk.timings[it] * peakChunk.amplitudes[it].toLong() }
+        assertTrue("Expected peak physical power ($peakPower) > 6x soft ($softPower)", peakPower > softPower * 6L)
+    }
+
+    @Test
+    fun physicalBeatWaveformProducesDramaticallyDifferentEnergyForGentleVsStrongBeats() {
+        val gentle = VibrationPulse(timeMs = 100L, intensity = 0.25f, durationMs = 100L, texture = HapticTexture.PUNCH)
+        val heavy = VibrationPulse(timeMs = 500L, intensity = 1.00f, durationMs = 100L, texture = HapticTexture.PUNCH)
+
+        val gentleEnv = MiHapticPatternBuilder.buildPhysicalBeatWaveform(gentle, strengthPercent = 100)
+        val heavyEnv = MiHapticPatternBuilder.buildPhysicalBeatWaveform(heavy, strengthPercent = 100)
+
+        val gentleOnMs = gentleEnv.timings.indices.filter { gentleEnv.amplitudes[it] > 0 }.sumOf { gentleEnv.timings[it] }
+        val heavyOnMs = heavyEnv.timings.indices.filter { heavyEnv.amplitudes[it] > 0 }.sumOf { heavyEnv.timings[it] }
+        assertTrue("Expected heavy ON duration ($heavyOnMs ms) > 4x gentle ($gentleOnMs ms)", heavyOnMs > gentleOnMs * 4L)
+        assertTrue("Expected heavy peak amp (${heavyEnv.amplitudes.max()}) > 3x gentle (${gentleEnv.amplitudes.max()})", heavyEnv.amplitudes.max() > gentleEnv.amplitudes.max() * 3)
     }
 
     @Test

@@ -131,16 +131,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        playback.setForeground(true)
-    }
-
-    override fun onStop() {
-        playback.setForeground(false)
-        super.onStop()
-    }
-
     private fun launchAudioPicker() {
         pickAudioLauncher.launch(arrayOf("audio/*"))
     }

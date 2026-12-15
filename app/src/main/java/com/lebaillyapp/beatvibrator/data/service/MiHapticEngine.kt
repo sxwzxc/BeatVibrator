@@ -10,17 +10,17 @@ import javax.inject.Singleton
  * Runtime bridge to Xiaomi's official MiHaptic framework APIs
  * (`android.os.DynamicEffect` and `android.os.HapticPlayer`, HE 1.0 JSON format).
  *
- * Uses cached reflection so standard Android builds compile without proprietary ROM stubs
- * while natively unlocking Xiaomi X-axis linear motor frequency/curve modulation on HyperOS/MIUI.
+ * Prioritizes `start(int times, int interval, int amplitude)` so hardware overall DAC gain
+ * (`1..255`) is dynamically modulated per beat alongside HE JSON `Intensity`.
  */
 @Singleton
 class MiHapticEngine @Inject constructor() {
     private enum class StartSignature {
-        ATOMIC_EFFECT,
         LOOP_INTERVAL_AMPLITUDE,
+        LOOP_INTERVAL_AMPLITUDE_FREQ,
+        ATOMIC_EFFECT,
         LOOP_ONLY,
         NO_ARGS,
-        LOOP_INTERVAL_AMPLITUDE_FREQ,
     }
 
     private data class ReflectionHandle(
@@ -39,8 +39,12 @@ class MiHapticEngine @Inject constructor() {
     val available: Boolean
         get() = handle != null
 
-    fun playHeJson(heJson: String): Boolean {
+    /**
+     * Plays a MiHaptic HE 1.0 JSON payload with explicit hardware gain [amplitude255] (`1..255`).
+     */
+    fun playHeJson(heJson: String, amplitude255: Int = 255): Boolean {
         val currentHandle = handle ?: return false
+        val clampedAmp = amplitude255.coerceIn(1, 255)
         return try {
             val dynamicEffect = currentHandle.createEffect.invoke(null, heJson) ?: return false
             if (currentHandle.startSignature == StartSignature.ATOMIC_EFFECT && currentHandle.defaultConstructor != null) {
@@ -56,13 +60,13 @@ class MiHapticEngine @Inject constructor() {
                 val player = ctor.newInstance(dynamicEffect) ?: return false
                 when (currentHandle.startSignature) {
                     StartSignature.LOOP_INTERVAL_AMPLITUDE ->
-                        currentHandle.startMethod.invoke(player, 1, 0, 255)
+                        currentHandle.startMethod.invoke(player, 1, 0, clampedAmp)
+                    StartSignature.LOOP_INTERVAL_AMPLITUDE_FREQ ->
+                        currentHandle.startMethod.invoke(player, 1, 0, clampedAmp, 0)
                     StartSignature.LOOP_ONLY ->
                         currentHandle.startMethod.invoke(player, 1)
                     StartSignature.NO_ARGS ->
                         currentHandle.startMethod.invoke(player)
-                    StartSignature.LOOP_INTERVAL_AMPLITUDE_FREQ ->
-                        currentHandle.startMethod.invoke(player, 1, 0, 255, 0)
                     StartSignature.ATOMIC_EFFECT -> return false
                 }
                 activePlayer = player
@@ -99,7 +103,7 @@ class MiHapticEngine @Inject constructor() {
             val createEffect = effectClass.getMethod("create", String::class.java)
             val defaultCtor = runCatching { playerClass.getConstructor() }.getOrNull()
             val effectCtor = runCatching { playerClass.getConstructor(effectClass) }.getOrNull()
-            val (startMethod, signature) = resolveStartMethod(playerClass, effectClass, defaultCtor != null)
+            val (startMethod, signature) = resolveStartMethod(playerClass, effectClass, defaultCtor != null, effectCtor != null)
                 ?: return null
             val stopMethod = runCatching { playerClass.getMethod("stop") }.getOrNull()
             ReflectionHandle(
@@ -119,34 +123,40 @@ class MiHapticEngine @Inject constructor() {
         playerClass: Class<*>,
         effectClass: Class<*>,
         hasDefaultConstructor: Boolean,
+        hasEffectConstructor: Boolean,
     ): Pair<Method, StartSignature>? {
+        // Prefer overloads that accept explicit hardware amplitude (1..255) for real gentle-vs-strong contrast.
+        if (hasEffectConstructor) {
+            runCatching {
+                playerClass.getMethod("start", Int::class.java, Int::class.java, Int::class.java)
+            }.getOrNull()?.let { return it to StartSignature.LOOP_INTERVAL_AMPLITUDE }
+
+            runCatching {
+                playerClass.getMethod(
+                    "start",
+                    Int::class.java,
+                    Int::class.java,
+                    Int::class.java,
+                    Int::class.java,
+                )
+            }.getOrNull()?.let { return it to StartSignature.LOOP_INTERVAL_AMPLITUDE_FREQ }
+        }
+
         if (hasDefaultConstructor) {
             runCatching {
                 playerClass.getMethod("start", effectClass)
             }.getOrNull()?.let { return it to StartSignature.ATOMIC_EFFECT }
         }
 
-        runCatching {
-            playerClass.getMethod("start", Int::class.java, Int::class.java, Int::class.java)
-        }.getOrNull()?.let { return it to StartSignature.LOOP_INTERVAL_AMPLITUDE }
+        if (hasEffectConstructor) {
+            runCatching {
+                playerClass.getMethod("start", Int::class.java)
+            }.getOrNull()?.let { return it to StartSignature.LOOP_ONLY }
 
-        runCatching {
-            playerClass.getMethod("start", Int::class.java)
-        }.getOrNull()?.let { return it to StartSignature.LOOP_ONLY }
-
-        runCatching {
-            playerClass.getMethod("start")
-        }.getOrNull()?.let { return it to StartSignature.NO_ARGS }
-
-        runCatching {
-            playerClass.getMethod(
-                "start",
-                Int::class.java,
-                Int::class.java,
-                Int::class.java,
-                Int::class.java,
-            )
-        }.getOrNull()?.let { return it to StartSignature.LOOP_INTERVAL_AMPLITUDE_FREQ }
+            runCatching {
+                playerClass.getMethod("start")
+            }.getOrNull()?.let { return it to StartSignature.NO_ARGS }
+        }
 
         return null
     }

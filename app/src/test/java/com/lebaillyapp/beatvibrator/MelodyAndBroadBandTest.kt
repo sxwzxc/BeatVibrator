@@ -210,8 +210,8 @@ class MelodyAndBroadBandTest {
             capabilities = HapticCapabilities(miHapticAvailable = false),
         )
 
-        // Before phrase starts -> silent null chunk.
-        assertNull(sampler.sampleWaveformChunk(startMs = 0L, stepMs = 28L, stepCount = 18))
+        // 16 steps of 28 ms end at 448 ms, before the phrase starts at 500 ms.
+        assertNull(sampler.sampleWaveformChunk(startMs = 0L, stepMs = 28L, stepCount = 16))
 
         // Compare soft opening chunk (500..780 ms) vs loud peak chunk (960..1240 ms).
         val softChunk = sampler.sampleWaveformChunk(startMs = 500L, stepMs = 28L, stepCount = 10)!!
